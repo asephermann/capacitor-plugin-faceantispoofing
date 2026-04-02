@@ -11,7 +11,10 @@ Pod::Spec.new do |s|
   s.author = package['author']
   s.source = { :git => package['repository']['url'], :tag => s.version.to_s }
   s.source_files = 'ios/Sources/**/*.{swift,h,m,c,cc,mm,cpp}'
+  s.resource_bundles = {'CapacitorPluginFaceantispoofing' => ['ios/Sources/**/*.tflite']}
   s.ios.deployment_target = '15.0'
   s.dependency 'Capacitor'
+  s.dependency 'TensorFlowLiteSwift', '~> 2.17.0'
+  s.dependency 'TensorFlowLiteC', '~> 2.17.0'
   s.swift_version = '5.1'
 end
