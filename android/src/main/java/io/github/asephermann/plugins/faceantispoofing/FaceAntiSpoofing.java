@@ -4,7 +4,7 @@ import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.util.Log;
 
-import com.google.ai.edge.litert.Interpreter;
+import org.tensorflow.lite.Interpreter;
 
 import java.io.IOException;
 import java.util.HashMap;
