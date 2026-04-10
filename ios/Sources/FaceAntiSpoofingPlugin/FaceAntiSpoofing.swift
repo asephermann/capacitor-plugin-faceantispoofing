@@ -15,9 +15,9 @@ public class FaceAntiSpoofing {
     private var interpreter: Interpreter?
 
     public init() throws {
-        let modelPath = Tools.filePathForResourceName(name: modelFileName, extension: modelFileType)
-        var options = InterpreterOptions()
-        options.numberOfThreads = 4
+        let modelPath = Tools.filePathForResourceName(name: FaceAntiSpoofing.modelFileName, extension: FaceAntiSpoofing.modelFileType)
+        var options = Interpreter.Options()
+        options.threadCount = 4
         interpreter = try Interpreter(modelPath: modelPath, options: options)
         try interpreter?.allocateTensors()
     }
@@ -37,8 +37,24 @@ public class FaceAntiSpoofing {
             try interpreter.copy(data, toInputAt: 0)
             try interpreter.invoke()
 
-            let clss_pred = try interpreter.output(at: 0) as [Float]
-            let leaf_node_mask = try interpreter.output(at: 1) as [Float]
+            // Get output tensors
+            let output0 = try interpreter.output(at: 0)
+            let output1 = try interpreter.output(at: 1)
+
+            // Convert Data to [Float] array
+            let clss_pred = output0.data.withUnsafeBytes {
+                Array(UnsafeBufferPointer<Float>(
+                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                    count: output0.data.count / MemoryLayout<Float>.size
+                ))
+            }
+
+            let leaf_node_mask = output1.data.withUnsafeBytes {
+                Array(UnsafeBufferPointer<Float>(
+                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                    count: output1.data.count / MemoryLayout<Float>.size
+                ))
+            }
 
             var score: Float = 0
             for i in 0..<8 {

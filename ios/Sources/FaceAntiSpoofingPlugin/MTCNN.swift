@@ -18,8 +18,8 @@ public class MTCNN {
     private var onetInterpreter: Interpreter?
 
     public init() throws {
-        var options = InterpreterOptions()
-        options.numberOfThreads = 4
+        var options = Interpreter.Options()
+        options.threadCount = 4
 
         let pnetModelPath = Tools.filePathForResourceName(name: Self.pnetModelFileName, extension: Self.modelFileType)
         let rnetModelPath = Tools.filePathForResourceName(name: Self.rnetModelFileName, extension: Self.modelFileType)
@@ -60,7 +60,7 @@ public class MTCNN {
             let scale = 12.0 / currentFaceSize
 
             guard let img = Tools.scaleImage(image: image, toScale: scale) else {
-                currentFaceSize /= Self.factor
+                currentFaceSize /= CGFloat(Self.factor)
                 continue
             }
 
@@ -71,7 +71,7 @@ public class MTCNN {
             let outH = Int(ceil(CGFloat(h) * 0.5 - 5) + 0.5)
 
             guard let (prob1, conv4_2) = pNetForward(image: img, w: w, h: h, outW: outW, outH: outH) else {
-                currentFaceSize /= Self.factor
+                currentFaceSize /= CGFloat(Self.factor)
                 continue
             }
 
@@ -86,7 +86,7 @@ public class MTCNN {
                 }
             }
 
-            currentFaceSize /= Self.factor
+            currentFaceSize /= CGFloat(Self.factor)
         }
 
         nms(boxes: &totalBoxes, threshold: 0.7, method: "Union")
@@ -109,9 +109,21 @@ public class MTCNN {
             try interpreter.copy(inputData, toInputAt: 0)
             try interpreter.invoke()
 
-            guard let prob1Data = try interpreter.output(at: 0) as? [Float],
-                  let conv4_2Data = try interpreter.output(at: 1) as? [Float] else {
-                return nil
+            let output0 = try interpreter.output(at: 0)
+            let output1 = try interpreter.output(at: 1)
+
+            let prob1Data = output0.data.withUnsafeBytes {
+                Array(UnsafeBufferPointer<Float>(
+                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                    count: output0.data.count / MemoryLayout<Float>.size
+                ))
+            }
+
+            let conv4_2Data = output1.data.withUnsafeBytes {
+                Array(UnsafeBufferPointer<Float>(
+                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                    count: output1.data.count / MemoryLayout<Float>.size
+                ))
             }
 
             let prob1 = reshapeTo2D(data: prob1Data, rows: outW, cols: outH * 2)
@@ -202,9 +214,21 @@ public class MTCNN {
                 try interpreter.copy(inputData, toInputAt: 0)
                 try interpreter.invoke()
 
-                guard let prob1Data = try interpreter.output(at: 0) as? [Float],
-                      let conv5_2Data = try interpreter.output(at: 1) as? [Float] else {
-                    continue
+                let output0 = try interpreter.output(at: 0)
+                let output1 = try interpreter.output(at: 1)
+
+                let prob1Data = output0.data.withUnsafeBytes {
+                    Array(UnsafeBufferPointer<Float>(
+                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                        count: output0.data.count / MemoryLayout<Float>.size
+                    ))
+                }
+
+                let conv5_2Data = output1.data.withUnsafeBytes {
+                    Array(UnsafeBufferPointer<Float>(
+                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                        count: output1.data.count / MemoryLayout<Float>.size
+                    ))
                 }
 
                 prob1[i] = [prob1Data[0], prob1Data[1]]
@@ -276,10 +300,29 @@ public class MTCNN {
                 try interpreter.copy(inputData, toInputAt: 0)
                 try interpreter.invoke()
 
-                guard let prob1Data = try interpreter.output(at: 0) as? [Float],
-                      let conv6_2Data = try interpreter.output(at: 1) as? [Float],
-                      let conv6_3Data = try interpreter.output(at: 2) as? [Float] else {
-                    continue
+                let output0 = try interpreter.output(at: 0)
+                let output1 = try interpreter.output(at: 1)
+                let output2 = try interpreter.output(at: 2)
+
+                let prob1Data = output0.data.withUnsafeBytes {
+                    Array(UnsafeBufferPointer<Float>(
+                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                        count: output0.data.count / MemoryLayout<Float>.size
+                    ))
+                }
+
+                let conv6_2Data = output1.data.withUnsafeBytes {
+                    Array(UnsafeBufferPointer<Float>(
+                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                        count: output1.data.count / MemoryLayout<Float>.size
+                    ))
+                }
+
+                let conv6_3Data = output2.data.withUnsafeBytes {
+                    Array(UnsafeBufferPointer<Float>(
+                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
+                        count: output2.data.count / MemoryLayout<Float>.size
+                    ))
                 }
 
                 prob1[i] = [prob1Data[0], prob1Data[1]]
@@ -361,10 +404,10 @@ public class MTCNN {
         let size = w * h * 4
         for j in 0..<size {
             if j % 4 == 3 { continue }
-            let val = Float(image_data[j])
-            let r = ((val > 16) & 0xFF) - inputMean
-            let g = ((val > 8) & 0xFF) - inputMean
-            let b = (val & 0xFF) - inputMean
+            let val = Int(image_data[j])
+            let r = Float((val >> 16) & 0xFF) - inputMean
+            let g = Float((val >> 8) & 0xFF) - inputMean
+            let b = Float(val & 0xFF) - inputMean
             floats[k] = r / inputStd
             k += 1
         }
