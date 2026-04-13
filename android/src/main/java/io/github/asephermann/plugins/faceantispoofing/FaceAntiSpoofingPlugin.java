@@ -88,6 +88,15 @@ public class FaceAntiSpoofingPlugin extends Plugin {
                 fis.close();
                 return bitmap;
             }
+        } else if (imageData.startsWith("/")) {
+            // Handle absolute file paths (e.g., /data/user/0/...)
+            File file = new File(imageData);
+            if (file.exists()) {
+                FileInputStream fis = new FileInputStream(file);
+                Bitmap bitmap = BitmapFactory.decodeStream(fis);
+                fis.close();
+                return bitmap;
+            }
         } else {
             // Try as base64
             byte[] decodedString = Base64.decode(imageData, Base64.DEFAULT);
