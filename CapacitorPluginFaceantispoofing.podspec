@@ -11,6 +11,8 @@ Pod::Spec.new do |s|
   s.author = package['author']
   s.source = { :git => package['repository']['url'], :tag => s.version.to_s }
   s.source_files = 'ios/Sources/**/*.{swift,h,m,c,cc,mm,cpp}'
+  # Tools.filePathForResourceName searches this bundle as well as the
+  # framework and main bundles, so either packaging route resolves the models.
   s.resource_bundles = {'CapacitorPluginFaceantispoofing' => ['ios/Sources/**/*.tflite']}
   s.ios.deployment_target = '15.0'
   s.dependency 'Capacitor'

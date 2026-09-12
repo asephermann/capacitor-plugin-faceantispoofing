@@ -20,7 +20,6 @@ apply plugin: 'com.android.library'
 android {
     namespace = "io.github.asephermann.plugins.faceantispoofing"
     compileSdk = project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
-    ndkVersion "27.0.12077973"
     defaultConfig {
         minSdkVersion project.hasProperty('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
         targetSdkVersion project.hasProperty('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 36
@@ -28,9 +27,8 @@ android {
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
-        }
+        // Inherited by consuming apps, unlike proguardFiles below.
+        consumerProguardFiles 'consumer-rules.pro'
     }
     buildTypes {
         release {
@@ -46,19 +44,12 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
     aaptOptions {
+        // The models are mmap'd straight out of the APK, so they must stay
+        // uncompressed.
         noCompress "tflite"
         noCompress "lite"
     }
     packaging {
-        jniLibs {
-            useLegacyPackaging = false
-            pickFirsts.add('lib/arm64-v8a/libc++_shared.so')
-            pickFirsts.add('lib/armeabi-v7a/libc++_shared.so')
-            // Exclude x86 and x86_64 TensorFlow libraries
-            excludes += 'lib/x86_64/*.so'
-            excludes += 'lib/x86/*.so'
-        }
-        // Avoid conflicts with native libraries
         resources {
             excludes += ['/META-INF/{AL2.0,LGPL2.1}']
         }
@@ -66,14 +57,15 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
-
 
 repositories {
     google()
     mavenCentral()
 }
-
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
@@ -83,11 +75,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
 
-    // TensorFlow Lite with support for Android 7+ (API 24+)
-    // Using tensorflow-lite:2.17.0 to match app version
+    // TensorFlow Lite. The GPU delegate and the support library used to be
+    // declared here but were never referenced by any code in this plugin.
     implementation 'org.tensorflow:tensorflow-lite:2.17.0'
-    implementation 'org.tensorflow:tensorflow-lite-support:0.4.4'
-
-    // Add GPU support optionally (only available on Android 8+)
-    implementation 'org.tensorflow:tensorflow-lite-gpu:2.17.0'
 }

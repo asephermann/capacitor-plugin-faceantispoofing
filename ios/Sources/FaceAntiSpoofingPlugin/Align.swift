@@ -2,19 +2,18 @@ import Foundation
 import UIKit
 
 public class Align {
+    /// Rotates the image so the eye landmarks sit on a horizontal line.
     public static func faceAlign(image: UIImage, landmark: [CGPoint]) -> UIImage {
-        let xLeftEye = landmark[0].x
-        let yLeftEye = landmark[0].y
-        let xRightEye = landmark[1].x
-        let yRightEye = landmark[1].y
+        guard landmark.count >= 2 else { return image }
 
-        let dx = xRightEye - xLeftEye
-        let dy = yRightEye - yLeftEye
+        let dx = landmark[1].x - landmark[0].x
+        let dy = landmark[1].y - landmark[0].y
         let angle = atan2(dy, dx) * 180.0 / .pi
 
-        let rotatedImage = image.rotated(by: -angle)
+        // Nothing to gain from re-rendering an image that is already level.
+        guard abs(angle) > 0.01 else { return image }
 
-        return rotatedImage
+        return image.rotated(by: -angle)
     }
 }
 
@@ -26,16 +25,24 @@ extension UIImage {
             .applying(CGAffineTransform(rotationAngle: radians))
             .integral.size
 
-        UIGraphicsBeginImageContext(rotatedSize)
-        defer { UIGraphicsEndImageContext() }
+        guard rotatedSize.width >= 1, rotatedSize.height >= 1 else { return self }
 
-        if let context = UIGraphicsGetCurrentContext() {
-            let origin = CGPoint(x: rotatedSize.width / 2.0, y: rotatedSize.height / 2.0)
-            context.translateBy(x: origin.x, y: origin.y)
-            context.rotate(by: radians)
-            draw(in: CGRect(x: -size.width / 2.0, y: -size.height / 2.0, width: size.width, height: size.height))
+        // Pinned to scale 1 so that pixel coordinates coming back from MTCNN
+        // match the points the rest of the pipeline works in.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        format.opaque = false
+
+        return UIGraphicsImageRenderer(size: rotatedSize, format: format).image { context in
+            let cgContext = context.cgContext
+            cgContext.translateBy(x: rotatedSize.width / 2.0, y: rotatedSize.height / 2.0)
+            cgContext.rotate(by: radians)
+            draw(in: CGRect(
+                x: -size.width / 2.0,
+                y: -size.height / 2.0,
+                width: size.width,
+                height: size.height
+            ))
         }
-
-        return UIGraphicsGetImageFromCurrentImageContext() ?? self
     }
 }

@@ -4,6 +4,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 
 public class Box {
+
     public int[] box = new int[4];
     public float score;
     public float[] bbr = new float[4];
@@ -35,8 +36,7 @@ public class Box {
     }
 
     public Rect transform2Rect() {
-        Rect rect = new Rect(box[0], box[1], box[2], box[3]);
-        return rect;
+        return new Rect(box[0], box[1], box[2], box[3]);
     }
 
     public int area() {
@@ -60,14 +60,19 @@ public class Box {
         box[3] = box[1] + maxSide - 1;
     }
 
+    /**
+     * Clamps the box inside a w x h image. Both corners are clamped: clamping
+     * only the far corner leaves box[0] > box[2] for boxes that regression
+     * pushed past the right edge, which produces a negative-width crop.
+     */
     public void limitSquare(int w, int h) {
         if (box[0] < 0) box[0] = 0;
         if (box[1] < 0) box[1] = 0;
+        if (box[0] > w - 1) box[0] = w - 1;
+        if (box[1] > h - 1) box[1] = h - 1;
         if (box[2] >= w) box[2] = w - 1;
         if (box[3] >= h) box[3] = h - 1;
-    }
-
-    public boolean transbound(int w, int h) {
-        return box[0] < 0 || box[1] < 0 || box[2] >= w || box[3] >= h;
+        if (box[2] < box[0]) box[2] = box[0];
+        if (box[3] < box[1]) box[3] = box[1];
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.Matrix;
 import android.graphics.Point;
 
 public class Align {
+
     public static Bitmap face_align(Bitmap img, Point[] landmark) {
         // Calculate the average position of eyes
         int x_left_eye = landmark[0].x;

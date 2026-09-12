@@ -8,38 +8,44 @@ public class MTCNN {
     private static let onetModelFileName = "onet"
     private static let modelFileType = "tflite"
 
-    private static let factor: Float = 0.709
+    private static let factor: CGFloat = 0.709
     private static let pNetThreshold: Float = 0.6
     private static let rNetThreshold: Float = 0.7
     private static let oNetThreshold: Float = 0.7
 
-    private var pnetInterpreter: Interpreter?
-    private var rnetInterpreter: Interpreter?
-    private var onetInterpreter: Interpreter?
+    private let pnetInterpreter: Interpreter
+    private let rnetInterpreter: Interpreter
+    private let onetInterpreter: Interpreter
 
     public init() throws {
         var options = Interpreter.Options()
         options.threadCount = 4
 
-        let pnetModelPath = Tools.filePathForResourceName(name: Self.pnetModelFileName, extension: Self.modelFileType)
-        let rnetModelPath = Tools.filePathForResourceName(name: Self.rnetModelFileName, extension: Self.modelFileType)
-        let onetModelPath = Tools.filePathForResourceName(name: Self.onetModelFileName, extension: Self.modelFileType)
+        let pnetPath = try Tools.filePathForResourceName(name: Self.pnetModelFileName, extension: Self.modelFileType)
+        let rnetPath = try Tools.filePathForResourceName(name: Self.rnetModelFileName, extension: Self.modelFileType)
+        let onetPath = try Tools.filePathForResourceName(name: Self.onetModelFileName, extension: Self.modelFileType)
 
-        pnetInterpreter = try Interpreter(modelPath: pnetModelPath, options: options)
-        rnetInterpreter = try Interpreter(modelPath: rnetModelPath, options: options)
-        onetInterpreter = try Interpreter(modelPath: onetModelPath, options: options)
+        pnetInterpreter = try Interpreter(modelPath: pnetPath, options: options)
+        rnetInterpreter = try Interpreter(modelPath: rnetPath, options: options)
+        onetInterpreter = try Interpreter(modelPath: onetPath, options: options)
     }
 
-    public func detectFaces(image: UIImage, minFaceSize: CGFloat) -> [Box] {
-        var boxes = pNet(image: image, minSize: minFaceSize)
+    /// Runs the P-Net -> R-Net -> O-Net cascade.
+    ///
+    /// Throws on inference failure rather than returning the unfiltered
+    /// candidates: returning them meant a failed refinement stage produced
+    /// thousands of low-confidence boxes that the caller treated as real
+    /// detections.
+    public func detectFaces(image: UIImage, minFaceSize: CGFloat) throws -> [Box] {
+        var boxes = try pNet(image: image, minSize: max(1, minFaceSize))
+        if boxes.isEmpty { return boxes }
         squareLimit(boxes: &boxes, w: Int(image.size.width), h: Int(image.size.height))
 
-        boxes = rNet(image: image, boxes: boxes)
+        boxes = try rNet(image: image, boxes: boxes)
+        if boxes.isEmpty { return boxes }
         squareLimit(boxes: &boxes, w: Int(image.size.width), h: Int(image.size.height))
 
-        boxes = oNet(image: image, boxes: boxes)
-
-        return boxes
+        return try oNet(image: image, boxes: boxes)
     }
 
     private func squareLimit(boxes: inout [Box], w: Int, h: Int) {
@@ -51,42 +57,33 @@ public class MTCNN {
 
     // MARK: - PNet
 
-    private func pNet(image: UIImage, minSize: CGFloat) -> [Box] {
+    private func pNet(image: UIImage, minSize: CGFloat) throws -> [Box] {
         let whMin = min(image.size.width, image.size.height)
         var currentFaceSize = minSize
         var totalBoxes: [Box] = []
 
         while currentFaceSize <= whMin {
             let scale = 12.0 / currentFaceSize
+            defer { currentFaceSize /= Self.factor }
 
-            guard let img = Tools.scaleImage(image: image, toScale: scale) else {
-                currentFaceSize /= CGFloat(Self.factor)
+            guard let img = Tools.scaleImage(image: image, toScale: scale), let cg = img.cgImage else {
                 continue
             }
 
-            let w = Int(img.size.width)
-            let h = Int(img.size.height)
+            let w = cg.width
+            let h = cg.height
 
             let outW = Int(ceil(CGFloat(w) * 0.5 - 5) + 0.5)
             let outH = Int(ceil(CGFloat(h) * 0.5 - 5) + 0.5)
+            guard outW > 0, outH > 0 else { continue }
 
-            guard let (prob1, conv4_2) = pNetForward(image: img, w: w, h: h, outW: outW, outH: outH) else {
-                currentFaceSize /= CGFloat(Self.factor)
-                continue
-            }
+            let (prob1, conv4_2) = try pNetForward(image: img, w: w, h: h, outW: outW, outH: outH)
 
             var curBoxes: [Box] = []
             generateBoxes(prob1: prob1, conv4_2: conv4_2, scale: scale, boxes: &curBoxes)
 
             nms(boxes: &curBoxes, threshold: 0.5, method: "Union")
-
-            for box in curBoxes {
-                if !box.deleted {
-                    totalBoxes.append(box)
-                }
-            }
-
-            currentFaceSize /= CGFloat(Self.factor)
+            totalBoxes.append(contentsOf: curBoxes.filter { !$0.deleted })
         }
 
         nms(boxes: &totalBoxes, threshold: 0.7, method: "Union")
@@ -95,52 +92,44 @@ public class MTCNN {
         return updateBoxes(boxes: totalBoxes)
     }
 
-    private func pNetForward(image: UIImage, w: Int, h: Int, outW: Int, outH: Int) -> ([[Float]], [[Float]])? {
-        guard let interpreter = pnetInterpreter else { return nil }
-
-        guard let floats = normalizeImage(image: image, w: w, h: h) else { return nil }
-        let transposed = transpose(data: floats, h: h, w: w, c: 3)
-
+    private func pNetForward(image: UIImage, w: Int, h: Int, outW: Int, outH: Int) throws -> ([[Float]], [[Float]]) {
+        guard let normalized = normalizeImage(image: image, w: w, h: h) else {
+            throw FaceAntiSpoofingError.imageProcessingFailed
+        }
+        let transposed = transpose(data: normalized, h: h, w: w, c: 3)
         let inputData = Data(bytes: transposed, count: w * h * 3 * MemoryLayout<Float>.size)
 
         do {
-            try interpreter.resizeInput(at: 0, to: [1, w, h, 3])
-            try interpreter.allocateTensors()
-            try interpreter.copy(inputData, toInputAt: 0)
-            try interpreter.invoke()
+            try pnetInterpreter.resizeInput(at: 0, to: [1, w, h, 3])
+            try pnetInterpreter.allocateTensors()
+            try pnetInterpreter.copy(inputData, toInputAt: 0)
+            try pnetInterpreter.invoke()
 
-            let output0 = try interpreter.output(at: 0)
-            let output1 = try interpreter.output(at: 1)
+            let prob1Data = floats(from: try pnetInterpreter.output(at: 0))
+            let conv4_2Data = floats(from: try pnetInterpreter.output(at: 1))
 
-            let prob1Data = output0.data.withUnsafeBytes {
-                Array(UnsafeBufferPointer<Float>(
-                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                    count: output0.data.count / MemoryLayout<Float>.size
-                ))
+            guard prob1Data.count >= outW * outH * 2, conv4_2Data.count >= outW * outH * 4 else {
+                throw FaceAntiSpoofingError.inferenceFailed(
+                    "PNet output smaller than expected for \(outW)x\(outH)."
+                )
             }
 
-            let conv4_2Data = output1.data.withUnsafeBytes {
-                Array(UnsafeBufferPointer<Float>(
-                    start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                    count: output1.data.count / MemoryLayout<Float>.size
-                ))
-            }
-
-            let prob1 = reshapeTo2D(data: prob1Data, rows: outW, cols: outH * 2)
-            let conv4_2 = reshapeTo2D(data: conv4_2Data, rows: outW, cols: outH * 4)
-
-            let prob1T = transpose2D(data: prob1, rows: outW, cols: outH * 2)
-            let conv4_2T = transpose2D(data: conv4_2, rows: outW, cols: outH * 4)
-
-            return (prob1T, conv4_2T)
+            // PNet emits [1, outW, outH, C]; generateBoxes wants rows indexed
+            // by outH, so the width/height axes are swapped while keeping each
+            // pixel's channels together.
+            let prob1 = swapSpatialAxes(data: prob1Data, dim0: outW, dim1: outH, channels: 2)
+            let conv4_2 = swapSpatialAxes(data: conv4_2Data, dim0: outW, dim1: outH, channels: 4)
+            return (prob1, conv4_2)
+        } catch let error as FaceAntiSpoofingError {
+            throw error
         } catch {
-            print("PNet forward error: \(error)")
-            return nil
+            throw FaceAntiSpoofingError.inferenceFailed("PNet: \(error.localizedDescription)")
         }
     }
 
     private func generateBoxes(prob1: [[Float]], conv4_2: [[Float]], scale: CGFloat, boxes: inout [Box]) {
         let h = prob1.count
+        guard h > 0 else { return }
         let w = prob1[0].count / 2
 
         for y in 0..<h {
@@ -162,215 +151,144 @@ public class MTCNN {
         }
     }
 
-    // MARK: - RNet
+    // MARK: - Refinement stages
 
-    private func rNet(image: UIImage, boxes: [Box]) -> [Box] {
-        guard let interpreter = rnetInterpreter else { return boxes }
-
-        let num = boxes.count
-        var rNetIn = [[Float]]()
-
-        for i in 0..<num {
-            guard let cropped = crop(image: image, with: boxes[i], andScale: 24) else { continue }
-            if let normalized = normalizeImage(image: cropped, w: 24, h: 24) {
-                let transposed = transpose(data: normalized, h: 24, w: 24, c: 3)
-                rNetIn.append(transposed)
+    /// Crops every box to `size`, dropping any that falls outside the image.
+    /// Returns the tensors paired with the index of the box they came from, so
+    /// outputs are never matched to the wrong box — previously the crop list
+    /// could be shorter than the box list, which read past the end of the array.
+    private func buildBatch(image: UIImage, boxes: [Box], size: Int) -> [(index: Int, data: [Float])] {
+        var batch: [(index: Int, data: [Float])] = []
+        for i in 0..<boxes.count {
+            guard let cropped = crop(image: image, with: boxes[i], andScale: size),
+                  let normalized = normalizeImage(image: cropped, w: size, h: size) else {
+                // Out of frame: it cannot be evaluated, so it cannot be trusted.
+                boxes[i].deleted = true
+                continue
             }
+            batch.append((i, transpose(data: normalized, h: size, w: size, c: 3)))
         }
+        return batch
+    }
 
-        guard let (prob1, conv5_2) = rNetForward(interpreter: interpreter, input: rNetIn, num: num) else {
-            return boxes
+    private func rNet(image: UIImage, boxes: [Box]) throws -> [Box] {
+        let batch = buildBatch(image: image, boxes: boxes, size: 24)
+        if batch.isEmpty { return [] }
+
+        do {
+            try rnetInterpreter.allocateTensors()
+            for item in batch {
+                let inputData = Data(bytes: item.data, count: 24 * 24 * 3 * MemoryLayout<Float>.size)
+                try rnetInterpreter.copy(inputData, toInputAt: 0)
+                try rnetInterpreter.invoke()
+
+                let prob = floats(from: try rnetInterpreter.output(at: 0))
+                let conv5_2 = floats(from: try rnetInterpreter.output(at: 1))
+                guard prob.count >= 2, conv5_2.count >= 4 else {
+                    throw FaceAntiSpoofingError.inferenceFailed("RNet output shape mismatch.")
+                }
+
+                let box = boxes[item.index]
+                box.score = prob[1]
+                for j in 0..<4 { box.bbr[j] = conv5_2[j] }
+                if box.score < Self.rNetThreshold { box.deleted = true }
+            }
+        } catch let error as FaceAntiSpoofingError {
+            throw error
+        } catch {
+            throw FaceAntiSpoofingError.inferenceFailed("RNet: \(error.localizedDescription)")
         }
 
         var result = boxes
-        for i in 0..<num {
-            result[i].score = prob1[i][1]
-            for j in 0..<4 {
-                result[i].bbr[j] = conv5_2[i][j]
-            }
-        }
-
-        for i in 0..<result.count {
-            if result[i].score < Self.rNetThreshold {
-                result[i].deleted = true
-            }
-        }
-
         nms(boxes: &result, threshold: 0.7, method: "Union")
         boundingBoxRegression(boxes: &result)
-
         return updateBoxes(boxes: result)
     }
 
-    private func rNetForward(interpreter: Interpreter, input: [[Float]], num: Int) -> ([[Float]], [[Float]])? {
-        var prob1 = [[Float]](repeating: [Float](repeating: 0, count: 2), count: num)
-        var conv5_2 = [[Float]](repeating: [Float](repeating: 0, count: 4), count: num)
+    private func oNet(image: UIImage, boxes: [Box]) throws -> [Box] {
+        let batch = buildBatch(image: image, boxes: boxes, size: 48)
+        if batch.isEmpty { return [] }
 
         do {
-            try interpreter.allocateTensors()
+            try onetInterpreter.allocateTensors()
+            for item in batch {
+                let inputData = Data(bytes: item.data, count: 48 * 48 * 3 * MemoryLayout<Float>.size)
+                try onetInterpreter.copy(inputData, toInputAt: 0)
+                try onetInterpreter.invoke()
 
-            for i in 0..<num {
-                let inputData = Data(bytes: input[i], count: 24 * 24 * 3 * MemoryLayout<Float>.size)
-                try interpreter.copy(inputData, toInputAt: 0)
-                try interpreter.invoke()
-
-                let output0 = try interpreter.output(at: 0)
-                let output1 = try interpreter.output(at: 1)
-
-                let prob1Data = output0.data.withUnsafeBytes {
-                    Array(UnsafeBufferPointer<Float>(
-                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                        count: output0.data.count / MemoryLayout<Float>.size
-                    ))
+                let prob = floats(from: try onetInterpreter.output(at: 0))
+                let conv6_2 = floats(from: try onetInterpreter.output(at: 1))
+                let conv6_3 = floats(from: try onetInterpreter.output(at: 2))
+                guard prob.count >= 2, conv6_2.count >= 4, conv6_3.count >= 10 else {
+                    throw FaceAntiSpoofingError.inferenceFailed("ONet output shape mismatch.")
                 }
 
-                let conv5_2Data = output1.data.withUnsafeBytes {
-                    Array(UnsafeBufferPointer<Float>(
-                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                        count: output1.data.count / MemoryLayout<Float>.size
-                    ))
+                let box = boxes[item.index]
+                box.score = prob[1]
+                for j in 0..<4 { box.bbr[j] = conv6_2[j] }
+                for j in 0..<5 {
+                    let x = Int(round(CGFloat(box.left()) + CGFloat(conv6_3[j]) * CGFloat(box.width())))
+                    let y = Int(round(CGFloat(box.top()) + CGFloat(conv6_3[j + 5]) * CGFloat(box.height())))
+                    box.landmark[j] = CGPoint(x: x, y: y)
                 }
-
-                prob1[i] = [prob1Data[0], prob1Data[1]]
-                conv5_2[i] = [conv5_2Data[0], conv5_2Data[1], conv5_2Data[2], conv5_2Data[3]]
+                if box.score < Self.oNetThreshold { box.deleted = true }
             }
-
-            return (prob1, conv5_2)
+        } catch let error as FaceAntiSpoofingError {
+            throw error
         } catch {
-            print("RNet forward error: \(error)")
-            return nil
-        }
-    }
-
-    // MARK: - ONet
-
-    private func oNet(image: UIImage, boxes: [Box]) -> [Box] {
-        guard let interpreter = onetInterpreter else { return boxes }
-
-        let num = boxes.count
-        var oNetIn = [[Float]]()
-
-        for i in 0..<num {
-            guard let cropped = crop(image: image, with: boxes[i], andScale: 48) else { continue }
-            if let normalized = normalizeImage(image: cropped, w: 48, h: 48) {
-                let transposed = transpose(data: normalized, h: 48, w: 48, c: 3)
-                oNetIn.append(transposed)
-            }
-        }
-
-        guard let (prob1, conv6_2, conv6_3) = oNetForward(interpreter: interpreter, input: oNetIn, num: num) else {
-            return boxes
+            throw FaceAntiSpoofingError.inferenceFailed("ONet: \(error.localizedDescription)")
         }
 
         var result = boxes
-        for i in 0..<num {
-            result[i].score = prob1[i][1]
-            for j in 0..<4 {
-                result[i].bbr[j] = conv6_2[i][j]
-            }
-            for j in 0..<5 {
-                let x = Int(round(CGFloat(result[i].left()) + CGFloat(conv6_3[i][j]) * CGFloat(result[i].width())))
-                let y = Int(round(CGFloat(result[i].top()) + CGFloat(conv6_3[i][j + 5]) * CGFloat(result[i].height())))
-                result[i].landmark[j] = CGPoint(x: x, y: y)
-            }
-        }
-
-        for i in 0..<result.count {
-            if result[i].score < Self.oNetThreshold {
-                result[i].deleted = true
-            }
-        }
-
         boundingBoxRegression(boxes: &result)
         nms(boxes: &result, threshold: 0.7, method: "Min")
-
         return updateBoxes(boxes: result)
-    }
-
-    private func oNetForward(interpreter: Interpreter, input: [[Float]], num: Int) -> ([[Float]], [[Float]], [[Float]])? {
-        var prob1 = [[Float]](repeating: [Float](repeating: 0, count: 2), count: num)
-        var conv6_2 = [[Float]](repeating: [Float](repeating: 0, count: 4), count: num)
-        var conv6_3 = [[Float]](repeating: [Float](repeating: 0, count: 10), count: num)
-
-        do {
-            try interpreter.allocateTensors()
-
-            for i in 0..<num {
-                let inputData = Data(bytes: input[i], count: 48 * 48 * 3 * MemoryLayout<Float>.size)
-                try interpreter.copy(inputData, toInputAt: 0)
-                try interpreter.invoke()
-
-                let output0 = try interpreter.output(at: 0)
-                let output1 = try interpreter.output(at: 1)
-                let output2 = try interpreter.output(at: 2)
-
-                let prob1Data = output0.data.withUnsafeBytes {
-                    Array(UnsafeBufferPointer<Float>(
-                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                        count: output0.data.count / MemoryLayout<Float>.size
-                    ))
-                }
-
-                let conv6_2Data = output1.data.withUnsafeBytes {
-                    Array(UnsafeBufferPointer<Float>(
-                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                        count: output1.data.count / MemoryLayout<Float>.size
-                    ))
-                }
-
-                let conv6_3Data = output2.data.withUnsafeBytes {
-                    Array(UnsafeBufferPointer<Float>(
-                        start: $0.baseAddress?.assumingMemoryBound(to: Float.self),
-                        count: output2.data.count / MemoryLayout<Float>.size
-                    ))
-                }
-
-                prob1[i] = [prob1Data[0], prob1Data[1]]
-                conv6_2[i] = [conv6_2Data[0], conv6_2Data[1], conv6_2Data[2], conv6_2Data[3]]
-                for j in 0..<10 {
-                    conv6_3[i][j] = conv6_3Data[j]
-                }
-            }
-
-            return (prob1, conv6_2, conv6_3)
-        } catch {
-            print("ONet forward error: \(error)")
-            return nil
-        }
     }
 
     // MARK: - Utility functions
 
+    private func floats(from tensor: Tensor) -> [Float] {
+        return tensor.data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return [] }
+            return Array(UnsafeBufferPointer<Float>(
+                start: base.assumingMemoryBound(to: Float.self),
+                count: raw.count / MemoryLayout<Float>.size
+            ))
+        }
+    }
+
     private func nms(boxes: inout [Box], threshold: Float, method: String) {
-        for i in 0..<boxes.count {
+        guard boxes.count > 1 else { return }
+        for i in 0..<(boxes.count - 1) {
             let box = boxes[i]
-            if !box.deleted {
-                for j in (i + 1)..<boxes.count {
-                    let box2 = boxes[j]
-                    if !box2.deleted {
-                        let x1 = CGFloat(max(box.box[0], box2.box[0]))
-                        let y1 = CGFloat(max(box.box[1], box2.box[1]))
-                        let x2 = CGFloat(min(box.box[2], box2.box[2]))
-                        let y2 = CGFloat(min(box.box[3], box2.box[3]))
+            if box.deleted { continue }
+            for j in (i + 1)..<boxes.count {
+                let box2 = boxes[j]
+                if box2.deleted { continue }
 
-                        if x2 < x1 || y2 < y1 { continue }
+                let x1 = max(box.box[0], box2.box[0])
+                let y1 = max(box.box[1], box2.box[1])
+                let x2 = min(box.box[2], box2.box[2])
+                let y2 = min(box.box[3], box2.box[3])
+                if x2 < x1 || y2 < y1 { continue }
 
-                        let areaIoU = Int((x2 - x1 + 1) * (y2 - y1 + 1))
-                        var iou: Float = 0
+                let areaIoU = (x2 - x1 + 1) * (y2 - y1 + 1)
+                var iou: Float = 0
+                if method == "Union" {
+                    let denominator = box.area() + box2.area() - areaIoU
+                    guard denominator != 0 else { continue }
+                    iou = Float(areaIoU) / Float(denominator)
+                } else if method == "Min" {
+                    let denominator = min(box.area(), box2.area())
+                    guard denominator != 0 else { continue }
+                    iou = Float(areaIoU) / Float(denominator)
+                }
 
-                        if method == "Union" {
-                            iou = Float(areaIoU) / Float(box.area() + box2.area() - areaIoU)
-                        } else if method == "Min" {
-                            iou = Float(areaIoU) / Float(min(box.area(), box2.area()))
-                        }
-
-                        if iou >= threshold {
-                            if box.score > box2.score {
-                                box2.deleted = true
-                            } else {
-                                box.deleted = true
-                            }
-                        }
+                if iou >= threshold {
+                    if box.score > box2.score {
+                        box2.deleted = true
+                    } else {
+                        box.deleted = true
                     }
                 }
             }
@@ -388,30 +306,34 @@ public class MTCNN {
     }
 
     private func crop(image: UIImage, with box: Box, andScale size: Int) -> UIImage? {
-        let rect = box.transform2Rect()
-        guard let cropped = Tools.cropImage(image: image, toRect: rect) else { return nil }
+        guard let cropped = Tools.cropImage(image: image, toRect: box.transform2Rect()) else { return nil }
         return Tools.scaleImage(image: cropped, toSize: CGSize(width: size, height: size))
     }
 
+    /// MTCNN preprocessing: (p - 127.5) / 128 for each of R, G and B.
+    ///
+    /// The previous implementation read a single byte and then shifted it by 16
+    /// and 8 bits, which is always zero, and wrote only that value. Every input
+    /// tensor was therefore the constant -0.996 and the cascade never saw the
+    /// image at all.
     private func normalizeImage(image: UIImage, w: Int, h: Int) -> [Float]? {
-        guard let image_data = Tools.convertUIImageToBitmapRGBA8(image: image) else { return nil }
+        guard let cg = image.cgImage, cg.width == w, cg.height == h,
+              let buffer = Tools.convertUIImageToBitmapRGBA8(image: image) else {
+            return nil
+        }
+        defer { buffer.deallocate() }
 
         let inputMean: Float = 127.5
         let inputStd: Float = 128.0
-        var floats = [Float](repeating: 0, count: w * h * 3)
+        let pixelCount = w * h
+        var floats = [Float](repeating: 0, count: pixelCount * 3)
 
-        var k = 0
-        let size = w * h * 4
-        for j in 0..<size {
-            if j % 4 == 3 { continue }
-            let val = Int(image_data[j])
-            let r = Float((val >> 16) & 0xFF) - inputMean
-            let g = Float((val >> 8) & 0xFF) - inputMean
-            let b = Float(val & 0xFF) - inputMean
-            floats[k] = r / inputStd
-            k += 1
+        for p in 0..<pixelCount {
+            let offset = p * 4
+            floats[p * 3 + 0] = (Float(buffer[offset + 0]) - inputMean) / inputStd
+            floats[p * 3 + 1] = (Float(buffer[offset + 1]) - inputMean) / inputStd
+            floats[p * 3 + 2] = (Float(buffer[offset + 2]) - inputMean) / inputStd
         }
-        image_data.deallocate()
 
         return floats
     }
@@ -428,21 +350,20 @@ public class MTCNN {
         return result
     }
 
-    private func transpose2D(data: [[Float]], rows: Int, cols: Int) -> [[Float]] {
-        var result = [[Float]](repeating: [Float](repeating: 0, count: cols), count: rows)
-        for i in 0..<rows {
-            for j in 0..<cols {
-                result[j][i] = data[i][j]
-            }
-        }
-        return result
-    }
-
-    private func reshapeTo2D(data: [Float], rows: Int, cols: Int) -> [[Float]] {
-        var result = [[Float]](repeating: [Float](repeating: 0, count: cols), count: rows)
-        for i in 0..<rows {
-            for j in 0..<cols {
-                result[i][j] = data[i * cols + j]
+    /// Turns a flat `[dim0][dim1][channels]` tensor into rows indexed by
+    /// `dim1`, so `result[b][a * channels + k]` is the value at
+    /// `(a, b, k)`. A plain 2D transpose is wrong here: it would split each
+    /// pixel's interleaved channels apart, and it also allocated the result
+    /// with the row and column counts swapped, which crashed whenever the
+    /// tensor was wider than it was tall.
+    private func swapSpatialAxes(data: [Float], dim0: Int, dim1: Int, channels: Int) -> [[Float]] {
+        var result = [[Float]](repeating: [Float](repeating: 0, count: dim0 * channels), count: dim1)
+        for a in 0..<dim0 {
+            for b in 0..<dim1 {
+                let source = (a * dim1 + b) * channels
+                for k in 0..<channels {
+                    result[b][a * channels + k] = data[source + k]
+                }
             }
         }
         return result

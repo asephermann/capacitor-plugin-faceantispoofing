@@ -4,27 +4,54 @@ import UIKit
 
 /**
  * Face Anti-Spoofing Plugin for Capacitor
- * Provides passive liveness detection using TensorFlow Lite
+ * Provides passive liveness detection using TensorFlow Lite.
  */
 @objc(FaceAntiSpoofingPlugin)
 public class FaceAntiSpoofingPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "FaceAntiSpoofingPlugin"
     public let jsName = "FaceAntiSpoofing"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "detect", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "detect", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "isAvailable", returnType: CAPPluginReturnPromise)
     ]
 
     private var faceAntiSpoofing: FaceAntiSpoofing?
     private var mtcnn: MTCNN?
 
+    /// Why the last load attempt failed, surfaced to JS instead of only printed.
+    private var loadError: String?
+
     override public func load() {
+        _ = loadModels()
+    }
+
+    /// Loads both models, keeping the failure reason. Safe to call again: a
+    /// failed load leaves the properties nil so the next detect() can retry.
+    @discardableResult
+    private func loadModels() -> Bool {
+        if faceAntiSpoofing != nil && mtcnn != nil {
+            return true
+        }
         do {
             faceAntiSpoofing = try FaceAntiSpoofing()
             mtcnn = try MTCNN()
-            print("[FaceAntiSpoofing] Models loaded successfully")
+            loadError = nil
+            return true
         } catch {
-            print("[FaceAntiSpoofing] Failed to load models: \(error)")
+            faceAntiSpoofing = nil
+            mtcnn = nil
+            loadError = error.localizedDescription
+            CAPLog.print("[FaceAntiSpoofing] Failed to load models: \(error)")
+            return false
         }
+    }
+
+    @objc func isAvailable(_ call: CAPPluginCall) {
+        let ok = loadModels()
+        call.resolve([
+            "available": ok,
+            "message": ok ? "" : "Failed to load models: \(loadError ?? "unknown error")"
+        ])
     }
 
     @objc func detect(_ call: CAPPluginCall) {
@@ -33,134 +60,192 @@ public class FaceAntiSpoofingPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        guard let fas = faceAntiSpoofing, let mtcnn = mtcnn else {
-            call.reject("Models not loaded. Please ensure the plugin is properly initialized.")
+        guard loadModels(), let fas = faceAntiSpoofing, let mtcnn = mtcnn else {
+            call.reject("Models not loaded: \(loadError ?? "unknown error")")
+            return
+        }
+
+        let threshold = Float(call.getDouble("threshold") ?? Double(FaceAntiSpoofing.threshold))
+        let laplacianThreshold = call.getInt("laplacianThreshold") ?? FaceAntiSpoofing.laplacianThreshold
+        let rejectMultipleFaces = call.getBool("rejectMultipleFaces") ?? false
+
+        guard let uiImage = decodeImage(from: image) else {
+            call.reject("Failed to decode image")
             return
         }
 
         do {
-            guard let uiImage = decodeImage(from: image) else {
-                call.reject("Failed to decode image")
-                return
-            }
-
-            let result = performAntiSpoofing(on: uiImage, fas: fas, mtcnn: mtcnn)
-            call.resolve(resultToJSObject(result))
+            let result = try performAntiSpoofing(
+                on: uiImage,
+                fas: fas,
+                mtcnn: mtcnn,
+                threshold: threshold,
+                laplacianThreshold: laplacianThreshold,
+                rejectMultipleFaces: rejectMultipleFaces
+            )
+            call.resolve(result.toDictionary())
         } catch {
             call.reject("Error during detection: \(error.localizedDescription)")
         }
     }
 
     private func decodeImage(from imageData: String) -> UIImage? {
-        // Check if it's a base64 string with data URI prefix
+        var image: UIImage?
+
         if imageData.hasPrefix("data:image/") {
-            if let commaIndex = imageData.range(of: ",")?.upperBound {
-                let base64String = String(imageData[commaIndex...])
-                if let imageData = Data(base64Encoded: base64String) {
-                    return UIImage(data: imageData)
-                }
+            if let commaIndex = imageData.range(of: ",")?.upperBound,
+               let decoded = Data(base64Encoded: String(imageData[commaIndex...])) {
+                image = UIImage(data: decoded)
             }
         } else if imageData.hasPrefix("file://") {
-            let filePath = String(imageData.dropFirst(7))
-            let url = URL(fileURLWithPath: filePath)
-            if let imageData = try? Data(contentsOf: url) {
-                return UIImage(data: imageData)
+            let url = URL(fileURLWithPath: URL(string: imageData)?.path ?? String(imageData.dropFirst(7)))
+            if let decoded = try? Data(contentsOf: url) {
+                image = UIImage(data: decoded)
             }
-        } else {
-            // Try as raw base64
-            if let imageData = Data(base64Encoded: imageData) {
-                return UIImage(data: imageData)
+        } else if imageData.hasPrefix("/") {
+            // Absolute paths were Android-only; accepted here too so the same
+            // JS works on both platforms.
+            if let decoded = try? Data(contentsOf: URL(fileURLWithPath: imageData)) {
+                image = UIImage(data: decoded)
             }
+        } else if let decoded = Data(base64Encoded: imageData) {
+            image = UIImage(data: decoded)
         }
-        return nil
+
+        // Everything downstream works in pixel coordinates, so normalise any
+        // orientation metadata away up front.
+        return image.flatMap(normalizeOrientation)
     }
 
-    private func performAntiSpoofing(on image: UIImage, fas: FaceAntiSpoofing, mtcnn: MTCNN) -> DetectionResult {
-        var result = DetectionResult()
+    private func normalizeOrientation(_ image: UIImage) -> UIImage? {
+        guard image.imageOrientation != .up || image.scale != 1.0 else { return image }
+        return Tools.scaleImage(
+            image: image,
+            toSize: CGSize(
+                width: image.size.width * image.scale,
+                height: image.size.height * image.scale
+            )
+        )
+    }
 
-        let boxes = mtcnn.detectFaces(image: image, minFaceSize: image.size.width / 8)
-
-        if boxes.isEmpty {
-            result.error = true
-            result.message = "No faces detected"
-            return result
+    private func performAntiSpoofing(
+        on image: UIImage,
+        fas: FaceAntiSpoofing,
+        mtcnn: MTCNN,
+        threshold: Float,
+        laplacianThreshold: Int,
+        rejectMultipleFaces: Bool
+    ) throws -> DetectionResult {
+        // First pass: find a face so we know how to rotate the image upright.
+        let boxes = try mtcnn.detectFaces(image: image, minFaceSize: image.size.width / 8)
+        guard let first = bestBox(boxes) else {
+            return .noFace()
         }
 
-        guard let box1 = boxes.first else {
-            result.error = true
-            result.message = "No faces detected"
-            return result
+        // Second pass: rotation moved every landmark, so the box has to be
+        // recomputed against the aligned image before cropping.
+        let aligned = Align.faceAlign(image: image, landmark: first.landmark)
+        let alignedBoxes = try mtcnn.detectFaces(image: aligned, minFaceSize: aligned.size.width / 8)
+        guard let box = bestBox(alignedBoxes) else {
+            return .noFace()
+        }
+        if rejectMultipleFaces && alignedBoxes.count > 1 {
+            return .multipleFaces(alignedBoxes.count)
         }
 
-        let alignedImage = Align.faceAlign(image: image, landmark: box1.landmark)
-        let boxes2 = mtcnn.detectFaces(image: alignedImage, minFaceSize: alignedImage.size.width / 8)
-
-        if boxes2.isEmpty {
-            result.error = true
-            result.message = "No faces detected"
-            return result
-        }
-
-        guard let box2 = boxes2.first else {
-            result.error = true
-            result.message = "No faces detected"
-            return result
-        }
-
-        var box = box2
+        let faceCount = alignedBoxes.count
         box.toSquareShape()
-        box.limitSquare(w: Int(alignedImage.size.width), h: Int(alignedImage.size.height))
+        box.limitSquare(w: Int(aligned.size.width), h: Int(aligned.size.height))
 
-        let rect = box.transform2Rect()
-        guard let croppedImage = Tools.cropImage(image: alignedImage, toRect: rect) else {
-            result.error = true
-            result.message = "Failed to crop image"
-            return result
+        guard let croppedImage = Tools.cropImage(image: aligned, toRect: box.transform2Rect()) else {
+            return .outOfFrame(faceCount)
         }
 
         let laplace = fas.laplacian(image: croppedImage)
-
-        if laplace < FaceAntiSpoofing.laplacianThreshold {
-            result.error = false
-            result.score = "\(laplace)"
-            result.threshold = "\(FaceAntiSpoofing.laplacianThreshold)"
-            result.liveness = false
-            result.message = ""
-        } else {
-            let score = fas.antiSpoofing(image: croppedImage)
-            if score < FaceAntiSpoofing.threshold {
-                result.error = false
-                result.score = "\(score)"
-                result.threshold = "\(FaceAntiSpoofing.threshold)"
-                result.liveness = true
-                result.message = ""
-            } else {
-                result.error = false
-                result.score = "\(score)"
-                result.threshold = "\(FaceAntiSpoofing.threshold)"
-                result.liveness = false
-                result.message = "Sorry, we can't find a face or indicate that the photo is real."
-            }
+        if laplace < laplacianThreshold {
+            return .blurry(laplace: laplace, threshold: laplacianThreshold, faceCount: faceCount)
         }
 
-        return result
+        let score = try fas.antiSpoofing(image: croppedImage)
+        return .classified(score: score, threshold: threshold, faceCount: faceCount)
     }
 
-    private func resultToJSObject(_ result: DetectionResult) -> [String: Any] {
-        return [
-            "error": result.error,
-            "liveness": result.liveness,
-            "score": result.score,
-            "threshold": result.threshold,
-            "message": result.message
-        ]
+    /// Picks the most confident detection. The array is ordered by the scale
+    /// pyramid, not by score, so taking the first element could return a
+    /// bystander's face instead of the subject's.
+    private func bestBox(_ boxes: [Box]) -> Box? {
+        return boxes.max(by: { $0.score < $1.score })
     }
 
     private struct DetectionResult {
         var error = false
         var liveness = false
-        var score = "0"
-        var threshold = "0"
+        var score: Float = 0
+        var threshold: Float = 0
         var message = ""
+        var reason = ""
+        var faceCount = 0
+
+        static func noFace() -> DetectionResult {
+            var r = DetectionResult()
+            r.error = true
+            r.reason = "no-face"
+            r.message = "No faces detected"
+            return r
+        }
+
+        static func multipleFaces(_ faceCount: Int) -> DetectionResult {
+            var r = DetectionResult()
+            r.error = true
+            r.reason = "multiple-faces"
+            r.faceCount = faceCount
+            r.message = "Multiple faces detected. Please make sure only one person is in frame."
+            return r
+        }
+
+        static func outOfFrame(_ faceCount: Int) -> DetectionResult {
+            var r = DetectionResult()
+            r.error = true
+            r.reason = "out-of-frame"
+            r.faceCount = faceCount
+            r.message = "Face is outside the frame. Please center your face and try again."
+            return r
+        }
+
+        static func blurry(laplace: Int, threshold: Int, faceCount: Int) -> DetectionResult {
+            var r = DetectionResult()
+            r.score = Float(laplace)
+            r.threshold = Float(threshold)
+            r.reason = "blurry"
+            r.faceCount = faceCount
+            r.message = "Image is too blurry. Please try again in better light."
+            return r
+        }
+
+        static func classified(score: Float, threshold: Float, faceCount: Int) -> DetectionResult {
+            var r = DetectionResult()
+            r.score = score
+            r.threshold = threshold
+            r.faceCount = faceCount
+            // Low score means real: the model outputs a spoof confidence.
+            r.liveness = score < threshold
+            r.reason = r.liveness ? "live" : "spoof"
+            r.message = r.liveness ? "" : "Sorry, we can't find a face or indicate that the photo is real."
+            return r
+        }
+
+        func toDictionary() -> [String: Any] {
+            return [
+                "error": error,
+                "liveness": liveness,
+                "score": "\(score)",
+                "threshold": "\(threshold)",
+                "message": message,
+                "scoreValue": score,
+                "thresholdValue": threshold,
+                "reason": reason,
+                "faceCount": faceCount
+            ]
+        }
     }
 }
