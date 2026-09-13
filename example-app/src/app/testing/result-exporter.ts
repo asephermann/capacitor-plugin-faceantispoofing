@@ -19,7 +19,7 @@ export class ResultExporter {
    * the app's FileProvider exposes, and the private data directory is not one.
    */
   async export(records: readonly TestRecord[]): Promise<'shared' | 'cancelled'> {
-    if (records.length === 0) throw new Error('Tidak ada data untuk diekspor.');
+    if (records.length === 0) throw new Error('Tidak ada data untuk di-export.');
     const csv = String.fromCharCode(0xfeff) + toCsv(records);
 
     if (!Capacitor.isNativePlatform()) {
@@ -45,10 +45,10 @@ export class ResultExporter {
 
     try {
       await Share.share({
-        title: 'Hasil uji liveness',
-        text: `${records.length} hasil uji liveness`,
+        title: 'Liveness Test Results',
+        text: `${records.length} hasil liveness test`,
         files,
-        dialogTitle: 'Ekspor hasil uji',
+        dialogTitle: 'Export Test Results',
       });
       return 'shared';
     } catch (err) {

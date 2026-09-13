@@ -13,7 +13,7 @@ import { TestStore } from '../testing/test-store';
     @if (src.value(); as url) {
       <img [src]="url" [alt]="alt()" />
     } @else if (src.error()) {
-      <span class="missing">Foto tidak ditemukan</span>
+      <span class="missing">Photo not found</span>
     } @else {
       <ion-spinner name="crescent" />
     }
@@ -60,7 +60,7 @@ export class StoredPhoto {
 
   readonly record = input.required<Pick<TestRecord, 'id' | 'photoPath'>>();
   readonly thumb = input(false);
-  readonly alt = input('Foto hasil uji');
+  readonly alt = input('Test photo');
 
   protected readonly src = resource({
     params: () => this.record(),

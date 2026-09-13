@@ -19,15 +19,15 @@ export const SETUPS = [
 export type Setup = (typeof SETUPS)[number];
 
 export const SETUP_TEXT: Record<Setup, string> = {
-  live: 'Wajah asli',
-  'print-paper': 'Kertas cetak — jarak normal',
-  'screen-phone': 'Layar HP — jarak normal',
-  'screen-laptop': 'Layar laptop / monitor',
-  'closeup-print': 'Kertas ditempel ke kamera',
-  'closeup-screen': 'Layar ditempel ke kamera',
-  'video-replay': 'Video diputar',
-  mirror: 'Pantulan cermin',
-  mask: 'Topeng 3D',
+  live: 'Real Face',
+  'print-paper': 'Printed Photo — jarak normal',
+  'screen-phone': 'Phone Screen — jarak normal',
+  'screen-laptop': 'Laptop / Monitor Screen',
+  'closeup-print': 'Printed Photo — close-up',
+  'closeup-screen': 'Phone Screen — close-up',
+  'video-replay': 'Video Replay',
+  mirror: 'Mirror Reflection',
+  mask: '3D Mask',
 };
 
 export interface Scenario {
@@ -82,14 +82,55 @@ export interface UserValidation {
   validatedAt: string;
 }
 
+/**
+ * Measured from the stored photo. Brightness values are mean luma on a 0–255
+ * scale. "Face" is the central region where a selfie puts the face; the plugin
+ * does not return a face box, so this is an approximation.
+ */
+export interface PhotoStats {
+  faceBrightness: number;
+  overallBrightness: number;
+  /** Outer frame of the photo — brighter than the face means backlight. */
+  borderBrightness: number;
+  /** Standard deviation of luma over the whole photo. */
+  contrast: number;
+  /** Share of pixels with luma below 40, 0–1. */
+  darkRatio: number;
+  /** Mean red minus mean blue in the face region; negative = cool/bluish light. */
+  warmth: number;
+}
+
+/** Which guided test step produced a record. */
+export interface PlanContext {
+  planId: string;
+  stepId: string;
+  sessionId: string;
+  /** The truth the step was designed to produce. */
+  expected: UserLabel;
+}
+
+/**
+ * Where the photo came from. Gallery photos may already have been compressed,
+ * resized or edited by another app, so results are kept distinguishable.
+ */
+export type CaptureSource = 'camera' | 'gallery';
+
 export interface TestRecord {
   id: string;
+  /** When the test ran — for uploads, not when the photo was originally taken. */
   capturedAt: string;
   /** Path relative to Directory.Data. */
   photoPath: string;
+  /** Absent on records created before uploads existed; those came from the camera. */
+  source?: CaptureSource;
   scenario: Scenario;
   prediction: AiPrediction;
   validation: UserValidation | null;
+  /** Absent on records captured before guided plans existed. */
+  plan?: PlanContext;
+  stats?: PhotoStats | null;
+  /** Whether the photo met the step's capture condition; null when the step has none. */
+  conditionMet?: boolean | null;
 }
 
 export type Comparison = 'unreviewed' | 'match' | 'mismatch';

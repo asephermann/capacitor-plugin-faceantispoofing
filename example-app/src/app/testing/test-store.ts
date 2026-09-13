@@ -70,7 +70,7 @@ export class TestStore {
     } catch (err) {
       // Keep the broken file untouched: writing now would replace months of
       // test history with an empty list.
-      this._loadError.set(`Riwayat tidak bisa dibaca: ${errorMessage(err)}`);
+      this._loadError.set(`History tidak dapat dibaca: ${errorMessage(err)}`);
     } finally {
       this._ready.set(true);
     }
@@ -139,7 +139,7 @@ export class TestStore {
     const run = this.writes.then(async () => {
       await this.load();
       const loadError = this._loadError();
-      if (loadError) throw new Error(`${loadError}. Penyimpanan dihentikan supaya riwayat lama tidak tertimpa.`);
+      if (loadError) throw new Error(`${loadError}. Penyimpanan dihentikan agar history lama tidak tertimpa.`);
       const next = sortNewestFirst(change(this._records()));
       const file: IndexFile = { version: 1, records: next };
       await Filesystem.writeFile({

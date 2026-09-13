@@ -10,7 +10,9 @@ import { compare } from '../testing/verdict';
   imports: [IonBadge],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <ion-badge [color]="verdictColor()" [attr.aria-label]="'Prediksi AI: ' + verdictText()">AI: {{ verdictText() }}</ion-badge>
+    <ion-badge [color]="verdictColor()" [attr.aria-label]="'Detection Result: ' + verdictText()">
+      Detection: {{ verdictText() }}
+    </ion-badge>
     @if (showComparison()) {
       <ion-badge [color]="comparisonColor()">{{ comparisonText() }}</ion-badge>
     }

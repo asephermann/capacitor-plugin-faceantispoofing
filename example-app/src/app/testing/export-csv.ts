@@ -1,5 +1,6 @@
 import type { TestRecord } from './models';
-import { compare } from './verdict';
+import { findPlan, findStep } from './test-plans';
+import { compare, expectedVerdict } from './verdict';
 
 export const EXPORT_COLUMNS = [
   'test_id',
@@ -25,7 +26,24 @@ export const EXPORT_COLUMNS = [
   // derived from the user's validation — never from the AI prediction.
   'dataset_label',
   'dataset_subtype',
+  // Guided plan context and measured photo conditions.
+  'session_id',
+  'plan_id',
+  'plan_title',
+  'step_id',
+  'step_title',
+  'expected_label',
+  'ai_as_expected',
+  'condition_met',
+  'face_brightness',
+  'border_brightness',
+  'contrast',
+  'dark_ratio',
+  'warmth',
+  'source',
 ] as const;
+
+type Column = (typeof EXPORT_COLUMNS)[number];
 
 export function photoFilename(record: Pick<TestRecord, 'photoPath'>): string {
   return record.photoPath.split('/').pop() ?? record.photoPath;
@@ -49,7 +67,9 @@ export function datasetLabel(record: Pick<TestRecord, 'scenario' | 'validation'>
 export function toCsv(records: readonly TestRecord[]): string {
   const rows = records.map((r) => {
     const [label, subtype] = datasetLabel(r);
-    const values: Record<(typeof EXPORT_COLUMNS)[number], string | number | boolean | null> = {
+    const plan = findPlan(r.plan?.planId);
+    const step = findStep(plan, r.plan?.stepId);
+    const values: Record<Column, string | number | boolean | null | undefined> = {
       test_id: r.id,
       filename: photoFilename(r),
       captured_at: r.capturedAt,
@@ -71,13 +91,27 @@ export function toCsv(records: readonly TestRecord[]): string {
       comparison: compare(r),
       dataset_label: label,
       dataset_subtype: subtype,
+      session_id: r.plan?.sessionId,
+      plan_id: r.plan?.planId,
+      plan_title: plan?.title,
+      step_id: r.plan?.stepId,
+      step_title: step?.title,
+      expected_label: r.plan?.expected,
+      ai_as_expected: r.plan ? r.prediction.verdict === expectedVerdict(r.plan.expected) : null,
+      condition_met: r.conditionMet,
+      face_brightness: r.stats?.faceBrightness,
+      border_brightness: r.stats?.borderBrightness,
+      contrast: r.stats?.contrast,
+      dark_ratio: r.stats?.darkRatio,
+      warmth: r.stats?.warmth,
+      source: r.source ?? 'camera',
     };
     return EXPORT_COLUMNS.map((c) => quote(values[c])).join(',');
   });
   return [EXPORT_COLUMNS.join(','), ...rows].join('\r\n') + '\r\n';
 }
 
-function quote(value: string | number | boolean | null): string {
+function quote(value: string | number | boolean | null | undefined): string {
   const s = value == null ? '' : String(value);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }

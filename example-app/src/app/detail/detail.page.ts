@@ -27,12 +27,12 @@ import { TestStore, errorMessage } from '../testing/test-store';
     <ion-header>
       <ion-toolbar>
         <ion-buttons slot="start">
-          <ion-back-button defaultHref="/history" />
+          <ion-back-button defaultHref="/history" text="Back" />
         </ion-buttons>
-        <ion-title>Detail uji</ion-title>
+        <ion-title>Test Detail</ion-title>
         @if (record()) {
           <ion-buttons slot="end">
-            <ion-button color="danger" (click)="remove()" aria-label="Hapus uji">
+            <ion-button color="danger" (click)="remove()" aria-label="Delete Test">
               <ion-icon slot="icon-only" name="trash-outline" />
             </ion-button>
           </ion-buttons>
@@ -45,7 +45,7 @@ import { TestStore, errorMessage } from '../testing/test-store';
         <app-result-card [record]="r" />
         <app-validation-panel [record]="r" />
       } @else if (store.ready()) {
-        <p class="ion-text-center">Data uji tidak ditemukan.</p>
+        <p class="ion-text-center">Data testing tidak ditemukan.</p>
       }
     </ion-content>
   `,
@@ -68,11 +68,11 @@ export class DetailPage {
 
   protected async remove(): Promise<void> {
     const alert = await this.alerts.create({
-      header: 'Hapus uji ini?',
-      message: 'Foto dan hasilnya dihapus permanen dari device. Foto salah deteksi sebaiknya diekspor dulu.',
+      header: 'Delete This Test?',
+      message: 'Foto dan hasil testing akan dihapus permanen dari device. Sebaiknya export dulu foto yang mengalami False Detection.',
       buttons: [
-        { text: 'Batal', role: 'cancel' },
-        { text: 'Hapus', role: 'destructive' },
+        { text: 'Cancel', role: 'cancel' },
+        { text: 'Delete', role: 'destructive' },
       ],
     });
     await alert.present();

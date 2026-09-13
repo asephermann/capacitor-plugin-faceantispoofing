@@ -47,6 +47,13 @@ describe('toCsv', () => {
     expect(lines[1]).toContain(',mismatch,attack,closeup-screen');
   });
 
+  it('records the photo source, treating old records as camera captures', () => {
+    const lines = toCsv([record(), record({ id: 'T2', source: 'gallery' })]).trimEnd().split('\r\n');
+    expect(lines[0].endsWith(',source')).toBe(true);
+    expect(lines[1].endsWith(',camera')).toBe(true);
+    expect(lines[2].endsWith(',gallery')).toBe(true);
+  });
+
   it('keeps AI prediction and user validation in separate columns', () => {
     const header = toCsv([]).trim().split(',');
     expect(header.indexOf('ai_verdict')).toBeGreaterThan(-1);

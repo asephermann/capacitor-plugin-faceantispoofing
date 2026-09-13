@@ -5,9 +5,9 @@ import {
   IonCardContent,
   IonCardHeader,
   IonCardTitle,
+  IonLabel,
   IonSegment,
   IonSegmentButton,
-  IonLabel,
   IonTextarea,
   ToastController,
 } from '@ionic/angular';
@@ -24,21 +24,21 @@ import { compare } from '../testing/verdict';
   template: `
     <ion-card>
       <ion-card-header>
-        <ion-card-title>Validasi user</ion-card-title>
+        <ion-card-title>User Validation</ion-card-title>
       </ion-card-header>
       <ion-card-content>
         <p class="hint">
-          Prediksi AI: <strong>{{ verdictText() }}</strong>. Pilih label yang benar menurut kamu. Label ini disimpan terpisah dan
-          tidak mengubah prediksi AI.
+          Detection Result: <strong>{{ verdictText() }}</strong>. Pilih label yang benar menurut kamu. Label ini disimpan terpisah
+          dan tidak mengubah Detection Result.
         </p>
 
         @if (!record().validation) {
           <ion-button expand="block" fill="outline" (click)="confirmSystem()" [disabled]="saving()">
-            Sistem benar ({{ systemLabelText() }})
+            Mark as Correct Detection ({{ systemLabelText() }})
           </ion-button>
         }
 
-        <ion-segment [value]="label()" (ionChange)="label.set($any($event.detail.value))" aria-label="Label validasi user">
+        <ion-segment [value]="label()" (ionChange)="label.set($any($event.detail.value))" aria-label="User validation label">
           @for (option of options; track option) {
             <ion-segment-button [value]="option">
               <ion-label>{{ labelText[option] }}</ion-label>
@@ -47,28 +47,28 @@ import { compare } from '../testing/verdict';
         </ion-segment>
 
         <ion-textarea
-          label="Catatan (opsional)"
+          label="Note (optional)"
           labelPlacement="stacked"
           fill="outline"
           [autoGrow]="true"
-          placeholder="mis. gelap tapi wajah jelas, harusnya real"
+          placeholder="contoh: gelap tapi wajah jelas, seharusnya Real"
           [value]="note()"
           (ionInput)="note.set($event.detail.value ?? '')"
         />
 
         <div class="actions">
           <ion-button expand="block" (click)="save()" [disabled]="!label() || saving()">
-            {{ record().validation ? 'Perbarui validasi' : 'Simpan validasi' }}
+            {{ record().validation ? 'Update Validation' : 'Save Validation' }}
           </ion-button>
           @if (record().validation) {
             <ion-button expand="block" fill="clear" color="medium" (click)="clear()" [disabled]="saving()">
-              Hapus validasi
+              Remove Validation
             </ion-button>
           }
         </div>
 
         @if (willMismatch()) {
-          <p class="warn">Label ini berbeda dari prediksi AI — foto akan masuk daftar salah deteksi.</p>
+          <p class="warn">Label ini berbeda dengan Detection Result — foto akan masuk ke daftar False Detection.</p>
         }
       </ion-card-content>
     </ion-card>
@@ -123,11 +123,11 @@ export class ValidationPanel {
   protected async save(): Promise<void> {
     const label = this.label();
     if (!label) return;
-    await this.persist({ label, note: this.note().trim(), validatedAt: new Date().toISOString() }, 'Validasi tersimpan');
+    await this.persist({ label, note: this.note().trim(), validatedAt: new Date().toISOString() }, 'Validation saved');
   }
 
   protected clear(): Promise<void> {
-    return this.persist(null, 'Validasi dihapus');
+    return this.persist(null, 'Validation removed');
   }
 
   private async persist(validation: TestRecord['validation'], message: string): Promise<void> {
