@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dataset Liveness</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <div>
+          <h1>Dataset Liveness</h1>
+          <div class="muted">Mengikuti docs/DATASET-LABELING-SPEC.md</div>
+        </div>
+      </header>
+
+      <div class="grid">
+        <a class="panel" href="/capture">
+          <h2>📷 Pengambilan foto</h2>
+          <div class="muted">Dipakai di HP saat sesi. Metadata tercatat otomatis.</div>
+        </a>
+        <a class="panel" href="/label?mode=label">
+          <h2>🏷️ Pelabelan</h2>
+          <div class="muted">Labeli foto yang belum berlabel lewat pohon keputusan.</div>
+        </a>
+        <a class="panel" href="/label?mode=review">
+          <h2>🔎 Review</h2>
+          <div class="muted">Untuk penanggung jawab: putuskan foto bertanda review.</div>
+        </a>
+        <a class="panel" href="/label?mode=double">
+          <h2>👥 Label ganda</h2>
+          <div class="muted">Sampel 10% dilabeli ulang secara buta oleh orang kedua.</div>
+        </a>
+        <a class="panel" href="/report">
+          <h2>📊 Laporan</h2>
+          <div class="muted">Validasi manifest, target komposisi, checklist per subjek.</div>
+        </a>
+      </div>
+
+      <div class="panel">
+        <h2>Aturan yang paling sering dilanggar</h2>
+        <ul>
+          <li><strong>Foto gagal bukan serangan.</strong> Gelap, buram, terpotong, tidak ada wajah → <code>unusable</code>.</li>
+          <li><strong>Ragu? Jangan menebak.</strong> Tandai review.</li>
+          <li><strong>subject_id berupa kode</strong> (S021), bukan nama.</li>
+          <li><strong>Jangan edit, crop, atau hapus foto.</strong> Foto gagal tetap disimpan.</li>
+          <li><strong>Persetujuan tertulis dulu</strong> sebelum memotret subjek (§11).</li>
+        </ul>
+      </div>
+    </main>
+  </body>
+</html>

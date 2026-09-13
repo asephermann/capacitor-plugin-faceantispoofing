@@ -45,7 +45,10 @@
     "build": "npm run clean && npm run docgen && tsc && rollup -c rollup.config.mjs",
     "clean": "rimraf ./dist",
     "watch": "tsc --watch",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "dataset:serve": "node tools/dataset/server.mjs",
+    "dataset:validate": "node tools/dataset/validate.mjs",
+    "test:dataset": "node --test \"tools/dataset/test/*.test.mjs\""
   },
   "devDependencies": {
     "@capacitor/android": "^8.0.0",

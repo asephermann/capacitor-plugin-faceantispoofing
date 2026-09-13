@@ -2,6 +2,9 @@
 dist
 node_modules
 
+# Liveness dataset: biometric personal data (UU PDP), never commit
+/dataset/
+
 # iOS files
 Pods
 Podfile.lock

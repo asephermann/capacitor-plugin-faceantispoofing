@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Laporan — Dataset Liveness</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <h1>📊 Laporan dataset</h1>
+        <nav><a href="/">Beranda</a><a href="/capture">Pengambilan</a><a href="/label">Pelabelan</a></nav>
+      </header>
+      <div id="out"><div class="muted">Memuat…</div></div>
+    </main>
+
+    <script src="/static/common.js"></script>
+    <script>
+      const { el, api } = DS;
+
+      const table = (head, rows) =>
+        el('div', { class: 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, head.map((h) => el('th', {}, h)))), el('tbody', {}, rows)));
+
+      const issues = (title, list, kind) =>
+        list.length === 0
+          ? null
+          : el('section', { class: 'panel' }, el('h2', {}, `${title} (${list.length})`),
+              el('ul', {}, list.map((i) => el('li', { class: kind }, i.line ? `baris ${i.line}: ` : '', i.message))));
+
+      (async () => {
+        const out = document.getElementById('out');
+        let result;
+        try {
+          result = await api('/api/report');
+        } catch (err) {
+          out.replaceChildren(el('div', { class: 'notice bad' }, err.message));
+          return;
+        }
+        const { errors, warnings, stats: s } = result;
+        const parts = [
+          el('div', { class: `notice ${errors.length ? 'bad' : 'ok'}` },
+            errors.length ? `${errors.length} error di manifest — perbaiki sebelum dipakai.` : 'Manifest valid, tidak ada error.'),
+        ];
+
+        if (s) {
+          parts.push(
+            el('div', { class: 'grid' },
+              [['Total foto', s.total], ['Belum dilabel', s.unlabeled], ['Menunggu review', s.inReview],
+               ...Object.entries(s.byLabel)].map(([k, v]) =>
+                el('div', { class: 'panel' }, el('div', { class: 'muted small' }, k), el('div', { class: 'result' }, v)))),
+
+            el('section', { class: 'panel' }, el('h2', {}, 'Target komposisi (§8)'),
+              table(['Dimensi', 'Sekarang', 'Target', ''],
+                s.composition.map((c) => el('tr', {}, el('td', {}, c.name), el('td', {}, c.value), el('td', {}, c.target),
+                  el('td', { class: c.ok ? 'ok' : 'bad' }, c.ok ? '✓' : 'kurang'))))),
+
+            el('section', { class: 'panel' }, el('h2', {}, 'Per subtipe'),
+              table(['Subtipe', 'Foto'], Object.entries(s.bySubtype).sort().map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', {}, v))))),
+          );
+
+          const head = s.checklist[0]?.items.map((i) => i.subtype) ?? [];
+          parts.push(
+            el('section', { class: 'panel' }, el('h2', {}, 'Checklist per subjek (§12)'),
+              s.checklist.length === 0
+                ? el('div', { class: 'muted' }, 'Belum ada subjek.')
+                : table(['Subjek', ...head], s.checklist.map((subj) =>
+                    el('tr', {}, el('td', {}, subj.subject),
+                      subj.items.map((i) => el('td', { class: i.ok ? 'ok' : 'bad', title: i.text }, `${i.count}/${i.min}`)))))),
+          );
+
+          const a = s.agreement;
+          parts.push(
+            el('section', { class: 'panel' }, el('h2', {}, 'Label ganda (§9)'),
+              el('p', {}, `${a.compared} dari ${a.sampled} foto sampel sudah dilabel dua kali.`),
+              a.compared > 0 &&
+                el('p', { class: a.disagreementRate > 0.05 ? 'notice bad' : 'notice ok' },
+                  `Ketidakcocokan ${(a.disagreementRate * 100).toFixed(1)}% (batas 5%).`),
+              a.mismatches.length > 0 &&
+                table(['Foto', 'Pelabel 1', 'Pelabel 2'], a.mismatches.map((m) =>
+                  el('tr', {}, el('td', {}, el('a', { href: `/image/${encodeURIComponent(m.photo_id)}`, target: '_blank' }, m.photo_id)),
+                    el('td', {}, m.first), el('td', {}, m.second))))),
+          );
+        }
+
+        parts.push(issues('Error', errors, ''), issues('Peringatan', warnings, 'muted'));
+        out.replaceChildren(...parts.filter(Boolean));
+      })();
+    </script>
+  </body>
+</html>

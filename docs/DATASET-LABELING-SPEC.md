@@ -151,9 +151,11 @@ selamanya.
 
 | Kolom | Isi | Contoh |
 |---|---|---|
-| `filename` | Nama file | `A012_attack_screen-phone_0007.jpg` |
-| `label` | `live` / `attack` / `unusable` | `attack` |
-| `subtype` | Sesuai §4 | `screen-phone` |
+| `photo_id` | ID tetap foto, tidak berubah walau label diganti | `S021-0007` |
+| `filename` | Nama file, mengikuti label (§10) | `S021_attack_screen-phone_0007.jpg` |
+| `label` | `live` / `attack` / `unusable`. Kosong selama belum dilabeli | `attack` |
+| `subtype` | Sesuai §4. Kosong untuk `live` | `screen-phone` |
+| `intended_subtype` | Skenario yang **dimaksud** saat memotret: `live` atau salah satu subtipe `attack` | `closeup-screen` |
 | `subject_id` | Kode orang yang wajahnya tampil. **Kode, bukan nama.** | `S021` |
 | `capture_device` | HP yang dipakai **memotret** | `Samsung A54` |
 | `attack_medium` | Media yang dipakai menipu. Kosongkan untuk `live`. | `iPhone 12`, `kertas HVS`, `kertas foto glossy` |
@@ -162,6 +164,14 @@ selamanya.
 | `timestamp` | Tanggal dan jam | `2026-09-13 09:14` |
 | `notes` | Catatan bebas, isi kalau ada yang aneh | `kertas agak melengkung` |
 | `review` | `ya` kalau ragu, kosong kalau yakin | |
+| `labeled_by` | Siapa yang terakhir memutuskan label | `rina` |
+
+### Skenario pengambilan ≠ label
+
+`intended_subtype` diisi saat memotret, `label`/`subtype` diisi saat melabeli —
+dan keduanya **boleh berbeda**. Foto yang dimaksudkan sebagai `closeup-screen`
+bisa ternyata masih memperlihatkan bingkai HP (`screen-phone`), atau terlalu
+buram (`unusable`). Yang dilabeli adalah isi foto, bukan niat pengambilnya.
 
 ### Dua kolom yang paling sering diremehkan
 
@@ -238,13 +248,22 @@ Setiap subjek idealnya menyumbang keenamnya: `live`, `print-paper`,
 ```
 dataset/
 ├── manifest.csv          <- semua kolom §6, satu baris per foto
+├── double-label.csv      <- label kedua untuk sampel 10% (§9)
 └── images/
+    ├── unlabeled/        <- hasil pengambilan yang belum dilabeli
     ├── live/
     ├── attack/
     └── unusable/
 ```
 
-Nama file: `<subject_id>_<label>_<subtype>_<nomor>.jpg`
+Nama file: `<subject_id>_<label>_<subtype>_<nomor>.jpg`. Untuk `live` bagian
+subtipe dihilangkan (`S021_live_0003.jpg`); foto yang belum dilabeli bernama
+`<subject_id>_pending_<intended_subtype>_<nomor>.jpg`. `<nomor>` sama dengan
+angka di `photo_id` dan tidak berubah saat label diganti.
+
+Semua ini dikerjakan otomatis oleh aplikasi di `tools/dataset/` — lihat
+[tools/dataset/README.md](../tools/dataset/README.md). Jangan mengganti nama atau
+memindahkan file secara manual.
 
 Foto disimpan **apa adanya dari kamera**. Pemotongan wajah dan penyesuaian
 ukuran dikerjakan otomatis oleh skrip di tahap berikutnya, memakai pipeline yang

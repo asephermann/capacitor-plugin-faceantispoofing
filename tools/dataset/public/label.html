@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pelabelan — Dataset Liveness</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <h1 id="title">🏷️ Pelabelan</h1>
+        <nav>
+          <a href="/label?mode=label">Label</a><a href="/label?mode=review">Review</a><a href="/label?mode=double">Label ganda</a
+          ><a href="/report">Laporan</a><a href="/">Beranda</a>
+        </nav>
+      </header>
+
+      <section class="panel row">
+        <label class="field" style="min-width: 200px">Nama pelabel
+          <input type="text" id="labeler" placeholder="nama kamu" autocomplete="off" />
+        </label>
+        <span class="spacer"></span>
+        <span class="muted" id="progress"></span>
+      </section>
+
+      <div class="notice warn" id="mode-help"></div>
+      <div id="empty" hidden></div>
+
+      <div class="label-layout" id="workspace" hidden>
+        <div>
+          <div class="photo"><img id="photo" alt="Foto yang sedang dilabeli" /></div>
+          <div class="muted small" id="meta" style="margin-top: 6px"></div>
+        </div>
+
+        <div class="panel">
+          <div class="muted small" id="trail"></div>
+          <h2 id="question"></h2>
+          <div class="muted small" id="hint"></div>
+          <div class="choices column" id="options" style="margin-top: 10px"></div>
+
+          <div id="finish" hidden>
+            <div class="result" id="result"></div>
+            <div class="notice warn small" id="mismatch" hidden></div>
+            <label class="row" style="margin: 10px 0" id="review-row">
+              <input type="checkbox" id="review" /> <span>Masih ragu — tandai review</span>
+            </label>
+            <label class="field" id="notes-row">Catatan
+              <textarea id="notes"></textarea>
+            </label>
+            <button class="primary big" id="save" style="margin-top: 10px">Simpan <kbd>Enter</kbd></button>
+          </div>
+
+          <div class="row" style="margin-top: 14px">
+            <button id="back">← Kembali <kbd>⌫</kbd></button>
+            <span class="spacer"></span>
+            <button id="unsure">Ragu, lewati &amp; tandai review</button>
+            <button id="skip">Lewati</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <script src="/static/common.js"></script>
+    <script>
+      const { el, api, postJson, toast, store, describe } = DS;
+      const $ = (id) => document.getElementById(id);
+
+      const mode = ['label', 'review', 'double'].includes(new URLSearchParams(location.search).get('mode'))
+        ? new URLSearchParams(location.search).get('mode')
+        : 'label';
+
+      const MODE_TEXT = {
+        label: ['🏷️', 'Pelabelan', 'Jawab pertanyaan satu per satu. Berhenti di jawaban pertama yang cocok (§3).'],
+        review: ['🔎', 'Review', 'Keputusan di sini final. Satu penanggung jawab saja supaya konsisten (§9).'],
+        double: ['👥', 'Label ganda', 'Label buta: label pertama dan skenario pengambilan sengaja disembunyikan. Jangan bertanya ke pelabel pertama.'],
+      };
+
+      // Spec §3 decision tree, with the §5 edge cases as hints where they bite.
+      const TREE = {
+        face: {
+          q: 'Ada wajah yang terlihat?',
+          hint: 'Masker yang menutupi hidung dan mulut dihitung "tidak ada wajah" (§5).',
+          options: [
+            ['Ya', 'cropped'],
+            ['Tidak', { label: 'unusable', subtype: 'no-face' }],
+          ],
+        },
+        cropped: {
+          q: 'Wajah terpotong di tepi frame?',
+          options: [
+            ['Tidak', 'quality'],
+            ['Ya, terpotong', { label: 'unusable', subtype: 'out-of-frame' }],
+          ],
+        },
+        quality: {
+          q: 'Terlalu gelap atau terlalu buram sampai mata & hidung sulit dikenali?',
+          hint: 'Gelap tapi wajah masih jelas → jawab "cukup jelas". Gelap tapi jelas memegang HP berisi foto → juga "cukup jelas", itu tetap serangan.',
+          options: [
+            ['Tidak, cukup jelas', 'medium'],
+            ['Terlalu gelap', { label: 'unusable', subtype: 'too-dark' }],
+            ['Terlalu buram / goyang', { label: 'unusable', subtype: 'too-blurry' }],
+          ],
+        },
+        medium: {
+          q: 'Wajah subjek utama berasal dari media (kertas / layar / cetakan)?',
+          hint: 'Poster berwajah di latar belakang tidak dihitung — yang dinilai wajah subjek utama. Layar berisi wajah + orang asli di frame → pilih media, lalu tandai review.',
+          options: [
+            ['Tidak, orang hadir langsung', { label: 'live', subtype: '' }],
+            ['Ya, kertas / foto cetak', 'paper'],
+            ['Ya, layar HP', 'phone'],
+            ['Ya, layar laptop / monitor / tablet', 'laptop'],
+            ['Ya, video yang sedang diputar / video call', { label: 'attack', subtype: 'video-replay' }],
+            ['Ya, pantulan cermin', { label: 'attack', subtype: 'mirror' }],
+            ['Ya, topeng / cetakan wajah 3D', { label: 'attack', subtype: 'mask' }],
+          ],
+        },
+        paper: {
+          q: 'Tepi kertas masih terlihat di foto, walau sedikit?',
+          options: [
+            ['Ya, tepi masih terlihat', { label: 'attack', subtype: 'print-paper' }],
+            ['Tidak, kertas memenuhi frame', { label: 'attack', subtype: 'closeup-print' }],
+          ],
+        },
+        phone: {
+          q: 'Bingkai HP masih terlihat di foto, walau sedikit?',
+          options: [
+            ['Ya, bingkai masih terlihat', { label: 'attack', subtype: 'screen-phone' }],
+            ['Tidak, layar memenuhi frame', { label: 'attack', subtype: 'closeup-screen' }],
+          ],
+        },
+        laptop: {
+          q: 'Bingkai layar masih terlihat di foto, walau sedikit?',
+          options: [
+            ['Ya, bingkai masih terlihat', { label: 'attack', subtype: 'screen-laptop' }],
+            ['Tidak, layar memenuhi frame', { label: 'attack', subtype: 'closeup-screen' }],
+          ],
+        },
+      };
+
+      let ids = [];
+      let index = 0;
+      let record = null;
+      let path = [];
+      let decision = null;
+      let busy = false;
+
+      function labeler() {
+        return $('labeler').value.trim();
+      }
+
+      function renderStep() {
+        const step = TREE[path.at(-1)];
+        $('trail').textContent = path.length > 1 ? path.slice(0, -1).map((k) => TREE[k].q.replace(/\?.*$/, '?')).join(' › ') : '';
+        $('finish').hidden = !decision;
+        $('options').hidden = !!decision;
+        $('back').disabled = path.length <= 1 && !decision;
+
+        if (decision) {
+          $('question').textContent = 'Hasil';
+          $('hint').textContent = '';
+          $('result').textContent = describe(decision.label, decision.subtype);
+          const scenario = record?.intended_subtype;
+          const got = decision.subtype || decision.label;
+          $('mismatch').hidden = mode === 'double' || !scenario || scenario === got || decision.label === 'unusable';
+          $('mismatch').textContent = `Skenario saat pengambilan: ${scenario}. Label kamu: ${got}. Kalau fotonya memang terlihat begitu, simpan saja — yang dilabeli adalah isi foto, bukan niat pengambilan.`;
+          setTimeout(() => $('save').focus(), 0);
+          return;
+        }
+        $('question').textContent = step.q;
+        $('hint').textContent = step.hint ?? '';
+        $('options').replaceChildren(
+          ...step.options.map(([text, next], i) =>
+            el('button', { onclick: () => choose(next) }, el('kbd', {}, i + 1), text),
+          ),
+        );
+      }
+
+      function choose(next) {
+        if (typeof next === 'string') path.push(next);
+        else decision = next;
+        renderStep();
+      }
+
+      function back() {
+        if (decision) decision = null;
+        else if (path.length > 1) path.pop();
+        renderStep();
+      }
+
+      async function load() {
+        $('workspace').hidden = true;
+        $('empty').hidden = true;
+        if (mode === 'double' && !labeler()) {
+          showEmpty('Isi nama pelabel dulu — label ganda harus dari orang yang berbeda.');
+          return;
+        }
+        try {
+          ({ ids } = await api(`/api/queue?mode=${mode}&labeler=${encodeURIComponent(labeler())}`));
+        } catch (err) {
+          showEmpty(err.message, 'bad');
+          return;
+        }
+        index = 0;
+        await show();
+      }
+
+      function showEmpty(message, kind = 'ok') {
+        $('workspace').hidden = true;
+        $('empty').hidden = false;
+        $('empty').className = `notice ${kind}`;
+        $('empty').textContent = message;
+        $('progress').textContent = '';
+      }
+
+      async function show() {
+        if (index >= ids.length) {
+          showEmpty(mode === 'review' ? 'Tidak ada foto yang menunggu review.' : 'Antrean kosong. Semua foto sudah dikerjakan. 🎉');
+          return;
+        }
+        const id = ids[index];
+        try {
+          record = await api(`/api/photos/${encodeURIComponent(id)}${mode === 'double' ? '?mode=double' : ''}`);
+        } catch (err) {
+          toast(err.message, 'bad');
+          index++;
+          return show();
+        }
+        // Someone else may have taken this photo since the queue was loaded.
+        if ((mode === 'label' && (record.label || record.review === 'ya')) || (mode === 'review' && record.review !== 'ya')) {
+          index++;
+          return show();
+        }
+
+        path = ['face'];
+        decision = null;
+        $('review').checked = false;
+        $('notes').value = record.notes ?? '';
+        $('photo').src = `/image/${encodeURIComponent(id)}`;
+        $('progress').textContent = `${index + 1} / ${ids.length}`;
+
+        if (mode === 'double') {
+          $('meta').textContent = record.photo_id;
+        } else {
+          const bits = [record.photo_id, record.subject_id, record.capture_device, `cahaya ${record.lighting}`, record.site];
+          if (mode === 'review') bits.push(`label sementara: ${describe(record.label, record.subtype)} oleh ${record.labeled_by || '-'}`);
+          $('meta').textContent = bits.join(' · ');
+        }
+        $('workspace').hidden = false;
+        $('empty').hidden = true;
+        renderStep();
+      }
+
+      async function save(overrides) {
+        if (busy) return;
+        const name = labeler();
+        if (!name) {
+          toast('Isi nama pelabel dulu.', 'bad');
+          $('labeler').focus();
+          return;
+        }
+        busy = true;
+        const id = ids[index];
+        try {
+          if (mode === 'double') {
+            await postJson(`/api/photos/${encodeURIComponent(id)}/double`, { ...decision, labeler: name });
+          } else {
+            const data = overrides ?? { ...decision, review: $('review').checked ? 'ya' : '' };
+            await postJson(`/api/photos/${encodeURIComponent(id)}/label`, {
+              ...data,
+              notes: $('notes').value,
+              labeler: name,
+              expect: mode === 'label' ? 'pending' : 'review',
+            });
+          }
+          toast(`${id} tersimpan`);
+        } catch (err) {
+          toast(err.message, 'bad');
+          if (err.status !== 409) return;
+        } finally {
+          busy = false;
+        }
+        index++;
+        await show();
+      }
+
+      $('save').addEventListener('click', () => save());
+      $('back').addEventListener('click', back);
+      $('skip').addEventListener('click', () => {
+        index++;
+        show();
+      });
+      $('unsure').addEventListener('click', () => {
+        if (mode === 'review') {
+          toast('Di mode review, putuskan labelnya. Kalau benar-benar tidak bisa, pilih unusable.', 'bad');
+          return;
+        }
+        save({ label: '', subtype: '', review: 'ya' });
+      });
+
+      document.addEventListener('keydown', (event) => {
+        if (event.target.matches('input, textarea') || $('workspace').hidden) return;
+        if (event.key === 'Backspace') {
+          event.preventDefault();
+          back();
+        } else if (event.key === 'Enter' && decision) {
+          event.preventDefault();
+          save();
+        } else if (/^[1-9]$/.test(event.key) && !decision) {
+          $('options').children[Number(event.key) - 1]?.click();
+        }
+      });
+
+      $('labeler').value = store.get('labeler', '');
+      // Leave the name field on Enter; otherwise the digit shortcuts that follow
+      // would silently be typed into the labeler's name.
+      $('labeler').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') $('labeler').blur();
+      });
+      $('labeler').addEventListener('change', () => {
+        store.set('labeler', labeler());
+        if (mode === 'double') load();
+      });
+
+      const [icon, title, help] = MODE_TEXT[mode];
+      $('title').textContent = `${icon} ${title}`;
+      document.title = `${title} — Dataset Liveness`;
+      $('mode-help').textContent = help;
+      // Review decisions are final and the double-label pass must not be skipped
+      // strategically, so the "ragu" escape hatch only exists in the first pass.
+      $('unsure').hidden = mode !== 'label';
+      $('review-row').hidden = mode !== 'label';
+      $('notes-row').hidden = mode === 'double';
+      load();
+    </script>
+  </body>
+</html>

@@ -52,7 +52,7 @@ public class FaceAntiSpoofingPlugin extends Plugin {
             loadError = null;
             Log.d(TAG, "Models loaded successfully");
             return true;
-        } catch (IOException | IllegalStateException | RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             faceAntiSpoofing = null;
             mtcnn = null;
             loadError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();

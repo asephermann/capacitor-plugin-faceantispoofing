@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pengambilan — Dataset Liveness</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <h1>📷 Pengambilan foto</h1>
+        <nav><a href="/">Beranda</a><a href="/report">Laporan</a></nav>
+      </header>
+
+      <section class="panel">
+        <h2>1. Sesi</h2>
+        <div class="grid">
+          <label class="field">subject_id (kode, bukan nama)
+            <input type="text" id="subject_id" placeholder="S021" autocapitalize="characters" autocomplete="off" />
+          </label>
+          <label class="field">HP yang memotret
+            <input type="text" id="capture_device" placeholder="Samsung A54" list="devices" autocomplete="off" />
+          </label>
+          <label class="field">Lokasi
+            <input type="text" id="site" placeholder="kantor-pusat-lobi" list="sites" autocomplete="off" />
+          </label>
+        </div>
+        <datalist id="devices"></datalist>
+        <datalist id="sites"></datalist>
+        <label class="row" style="margin-top: 10px">
+          <input type="checkbox" id="consent" />
+          <span>Persetujuan tertulis subjek ini sudah ditandatangani (§11)</span>
+        </label>
+      </section>
+
+      <section class="panel">
+        <h2>2. Skenario</h2>
+        <div class="choices" id="scenarios"></div>
+        <div class="notice warn small" id="scenario-hint" hidden></div>
+
+        <div class="muted small" style="margin-top: 12px">Cahaya</div>
+        <div class="choices" id="lighting"></div>
+
+        <div class="grid" style="margin-top: 12px">
+          <label class="field" id="medium-field">Media serangan (merek HP / jenis kertas)
+            <input type="text" id="attack_medium" placeholder="iPhone 12 / kertas foto glossy" list="media" autocomplete="off" />
+          </label>
+          <label class="field">Catatan (opsional)
+            <input type="text" id="notes" placeholder="kertas agak melengkung" autocomplete="off" />
+          </label>
+        </div>
+        <datalist id="media"></datalist>
+      </section>
+
+      <section class="panel">
+        <h2>3. Ambil</h2>
+        <div class="row" style="margin-bottom: 10px">
+          <label class="row small"><input type="radio" name="camera" value="user" checked /> Kamera depan</label>
+          <label class="row small"><input type="radio" name="camera" value="environment" /> Kamera belakang</label>
+        </div>
+        <button class="primary big" id="shoot">📷 Ambil foto</button>
+        <input type="file" id="file" accept="image/jpeg" capture="user" hidden />
+        <div class="notice bad" id="problem" hidden></div>
+        <div class="row" id="last" style="margin-top: 10px"></div>
+        <p class="muted small">
+          Foto dikirim apa adanya dari aplikasi kamera HP, tanpa kompresi atau crop. Foto yang gagal tetap disimpan —
+          nanti dilabeli <code>unusable</code>.
+        </p>
+      </section>
+
+      <section class="panel">
+        <h2>Checklist subjek (§12)</h2>
+        <ul class="checklist" id="checklist"><li class="muted">Isi subject_id dulu.</li></ul>
+      </section>
+    </main>
+
+    <script src="/static/common.js"></script>
+    <script>
+      const { el, api, toast, store, SUBTYPE_TEXT } = DS;
+      const $ = (id) => document.getElementById(id);
+
+      const HINTS = {
+        live: 'Orang asli memotret dirinya sendiri. Variasikan cahaya: minimal 3 kondisi per subjek.',
+        'print-paper': 'Kertas dipegang di depan kamera. Tepi kertas harus masih terlihat di foto.',
+        'screen-phone': 'Layar HP dipegang di depan kamera. Bingkai HP harus masih terlihat di foto.',
+        'screen-laptop': 'Foto dibuka di laptop/monitor/tablet, kamera diarahkan ke layar.',
+        'closeup-print': 'Kertas didekatkan sampai tepinya TIDAK terlihat lagi. Kategori paling berbahaya — jangan dilewati.',
+        'closeup-screen': 'Layar didekatkan sampai bingkainya TIDAK terlihat lagi. Kategori paling berbahaya — jangan dilewati.',
+        'video-replay': 'Video wajah yang sedang diputar, bukan gambar diam.',
+        mirror: 'Kamera diarahkan ke pantulan wajah di cermin.',
+        mask: 'Topeng atau cetakan wajah 3D.',
+      };
+
+      const state = {
+        scenario: store.get('capture.scenario', 'live'),
+        lighting: store.get('capture.lighting', 'terang'),
+      };
+      let schema;
+
+      function remember(key, value) {
+        const list = store.get(key, []);
+        if (value && !list.includes(value)) store.set(key, [value, ...list].slice(0, 30));
+        fillDatalist();
+      }
+
+      function fillDatalist() {
+        for (const [id, key] of [['devices', 'devices'], ['sites', 'sites'], ['media', 'media']]) {
+          $(id).replaceChildren(...store.get(key, []).map((v) => el('option', { value: v })));
+        }
+      }
+
+      function renderChoices() {
+        $('scenarios').replaceChildren(
+          ...schema.SCENARIOS.map((s) =>
+            el('button', { 'aria-pressed': String(s === state.scenario), onclick: () => select('scenario', s) }, SUBTYPE_TEXT[s]),
+          ),
+        );
+        $('lighting').replaceChildren(
+          ...schema.LIGHTING.map((l) =>
+            el('button', { 'aria-pressed': String(l === state.lighting), onclick: () => select('lighting', l) }, l),
+          ),
+        );
+        const isLive = state.scenario === 'live';
+        $('medium-field').hidden = isLive;
+        $('scenario-hint').hidden = false;
+        $('scenario-hint').textContent = HINTS[state.scenario];
+        $('scenario-hint').className = `notice small ${state.scenario.startsWith('closeup') ? 'bad' : 'warn'}`;
+      }
+
+      function select(key, value) {
+        state[key] = value;
+        store.set(`capture.${key}`, value);
+        renderChoices();
+      }
+
+      function meta() {
+        return {
+          subject_id: $('subject_id').value.trim().toUpperCase(),
+          capture_device: $('capture_device').value.trim(),
+          site: $('site').value.trim(),
+          intended_subtype: state.scenario,
+          lighting: state.lighting,
+          attack_medium: state.scenario === 'live' ? '' : $('attack_medium').value.trim(),
+          notes: $('notes').value.trim(),
+        };
+      }
+
+      function problemWith(m) {
+        if (!/^S\d{3,}$/.test(m.subject_id)) return 'subject_id harus kode seperti S021 — bukan nama.';
+        if (!m.capture_device) return 'Isi HP yang memotret.';
+        if (!m.site) return 'Isi lokasi.';
+        if (!$('consent').checked) return 'Pastikan persetujuan tertulis subjek sudah ditandatangani.';
+        if (m.intended_subtype !== 'live' && !m.attack_medium) return 'Isi media serangan (merek HP atau jenis kertas).';
+        return null;
+      }
+
+      async function refreshChecklist() {
+        const subject = $('subject_id').value.trim().toUpperCase();
+        if (!/^S\d{3,}$/.test(subject)) {
+          $('checklist').replaceChildren(el('li', { class: 'muted' }, 'Isi subject_id dulu.'));
+          return;
+        }
+        try {
+          const progress = await api(`/api/subjects/${encodeURIComponent(subject)}`);
+          $('checklist').replaceChildren(
+            el('li', { class: 'muted small' }, `${progress.total} foto tercatat untuk ${subject}`),
+            ...progress.checklist.map((item) =>
+              el('li', {}, el('span', {}, item.text), el('span', { class: `pill ${item.ok ? 'ok' : 'bad'}` }, `${item.count}/${item.min}`)),
+            ),
+          );
+        } catch (err) {
+          $('checklist').replaceChildren(el('li', { class: 'notice bad' }, err.message));
+        }
+      }
+
+      function saveSession() {
+        store.set('capture.session', { capture_device: $('capture_device').value, site: $('site').value });
+      }
+
+      $('subject_id').addEventListener('change', () => {
+        // A new subject needs its own signed consent.
+        $('consent').checked = false;
+        refreshChecklist();
+      });
+      $('capture_device').addEventListener('change', saveSession);
+      $('site').addEventListener('change', saveSession);
+
+      $('shoot').addEventListener('click', () => {
+        const issue = problemWith(meta());
+        $('problem').hidden = !issue;
+        $('problem').textContent = issue ?? '';
+        if (issue) return;
+        $('file').setAttribute('capture', document.querySelector('input[name=camera]:checked').value);
+        $('file').click();
+      });
+
+      $('file').addEventListener('change', async () => {
+        const file = $('file').files[0];
+        $('file').value = '';
+        if (!file) return;
+        const m = meta();
+        $('shoot').disabled = true;
+        $('shoot').textContent = 'Mengirim…';
+        try {
+          const record = await api(`/api/capture?${new URLSearchParams(m)}`, { method: 'POST', body: file });
+          remember('devices', m.capture_device);
+          remember('sites', m.site);
+          remember('media', m.attack_medium);
+          const url = URL.createObjectURL(file);
+          $('last').replaceChildren(
+            el('img', { class: 'thumb', src: url, alt: '', onload: () => URL.revokeObjectURL(url) }),
+            el('div', {}, el('strong', {}, record.photo_id), el('div', { class: 'muted small' }, `${SUBTYPE_TEXT[record.intended_subtype]} · ${record.lighting}`)),
+          );
+          toast(`Tersimpan: ${record.photo_id}`);
+          $('problem').hidden = true;
+          $('notes').value = '';
+          refreshChecklist();
+        } catch (err) {
+          toast(err.message, 'bad');
+        } finally {
+          $('shoot').disabled = false;
+          $('shoot').textContent = '📷 Ambil foto';
+        }
+      });
+
+      (async () => {
+        const session = store.get('capture.session', {});
+        $('capture_device').value = session.capture_device ?? '';
+        $('site').value = session.site ?? '';
+        fillDatalist();
+        try {
+          schema = await api('/api/schema');
+        } catch (err) {
+          document.querySelector('main').prepend(el('div', { class: 'notice bad' }, err.message));
+          return;
+        }
+        if (!schema.SCENARIOS.includes(state.scenario)) state.scenario = 'live';
+        renderChoices();
+      })();
+    </script>
+  </body>
+</html>
